@@ -10,6 +10,7 @@ import { useViewStore } from '@/store/viewStore';
 import { phaseColor, phaseLabel } from '../phase';
 import { runnerDisplayPos } from '../scenePos';
 import { DroneCard } from './DronePanel';
+import { DashboardPanel } from './DashboardPanel';
 import { HazardPanel } from './HazardPanel';
 import { WeatherPanel } from './WeatherPanel';
 
@@ -120,7 +121,6 @@ function OrdersSection() {
         </table>
       )}
       <SegmentBar />
-      <p className="mt-1 text-[10px] text-slate-400">스테이션 → 문 앞 인계는 M6 에서 모델링</p>
     </Section>
   );
 }
@@ -357,7 +357,7 @@ function DroneList() {
 }
 
 export function OpsPanel() {
-  const [tab, setTab] = useState<'ops' | 'hazard' | 'weather'>('ops');
+  const [tab, setTab] = useState<'ops' | 'dash' | 'hazard' | 'weather'>('ops');
   const wlevel = useSimStore((s) => s.weather.status.level);
   const wmean = useSimStore((s) => s.weather.mean10);
   const activeHazards = useSimStore((s) => s.hazards.filter((h) => h.status === 'ACTIVE' || h.status === 'SCHEDULED').length);
@@ -366,19 +366,25 @@ export function OpsPanel() {
       <div className="flex border-b border-slate-200 text-xs font-semibold">
         <button
           onClick={() => setTab('ops')}
-          className={`flex-1 rounded-tl-lg px-3 py-2 ${tab === 'ops' ? 'bg-white text-slate-900' : 'bg-slate-100 text-slate-500 hover:text-slate-800'}`}
+          className={`flex-1 rounded-tl-lg px-2 py-2 ${tab === 'ops' ? 'bg-white text-slate-900' : 'bg-slate-100 text-slate-500 hover:text-slate-800'}`}
         >
           운항 관제
         </button>
         <button
-          onClick={() => setTab('hazard')}
-          className={`flex-1 px-3 py-2 ${tab === 'hazard' ? 'bg-white text-slate-900' : 'bg-slate-100 text-slate-500 hover:text-slate-800'}`}
+          onClick={() => setTab('dash')}
+          className={`flex-1 px-2 py-2 ${tab === 'dash' ? 'bg-white text-slate-900' : 'bg-slate-100 text-slate-500 hover:text-slate-800'}`}
         >
-          ⚡ 돌발 상황{activeHazards > 0 && <span className="ml-1 rounded-full bg-rose-600 px-1.5 text-[10px] text-white">{activeHazards}</span>}
+          📊 대시보드
+        </button>
+        <button
+          onClick={() => setTab('hazard')}
+          className={`flex-1 px-2 py-2 ${tab === 'hazard' ? 'bg-white text-slate-900' : 'bg-slate-100 text-slate-500 hover:text-slate-800'}`}
+        >
+          ⚡ 돌발{activeHazards > 0 && <span className="ml-1 rounded-full bg-rose-600 px-1.5 text-[10px] text-white">{activeHazards}</span>}
         </button>
         <button
           onClick={() => setTab('weather')}
-          className={`flex-1 rounded-tr-lg px-3 py-2 ${tab === 'weather' ? 'bg-white text-slate-900' : 'bg-slate-100 text-slate-500 hover:text-slate-800'}`}
+          className={`flex-1 rounded-tr-lg px-2 py-2 ${tab === 'weather' ? 'bg-white text-slate-900' : 'bg-slate-100 text-slate-500 hover:text-slate-800'}`}
         >
           🌬 날씨
           <span
@@ -396,6 +402,8 @@ export function OpsPanel() {
             <TrafficSection />
             <DroneList />
           </>
+        ) : tab === 'dash' ? (
+          <DashboardPanel />
         ) : tab === 'hazard' ? (
           <HazardPanel />
         ) : (

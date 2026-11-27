@@ -42,6 +42,7 @@ import {
 } from '../hazards/types';
 import { dockLaunchPads, dockParking, stationPads } from '../map/pads';
 import { type KitchenState, type RunnerState, kitchenProfile } from '../orders/firstMile';
+import { type CourierState, type StationQueueState, courierPath, floorsOf, inBuildingSec, takeBatch, walkSec } from '../orders/lastMile';
 import { distanceToPolygon } from '../pathfinding/obstacles';
 import { type PlanResult, PathPlanner } from '../pathfinding/planner';
 import { type MissionPrediction, predictMission, predictRemaining } from '../traffic/predict';
@@ -189,6 +190,8 @@ export class LocalSimEngine implements SimEngine {
   private stepCount = 0;
   private stepsPerSlot = 20;
   private rng = new Rng(1);
+  /** 라스트 마일 전용 난수 (층·엘리베이터 대기). 비행·날씨 난수 순서를 바꾸지 않도록 따로 둔다 */
+  private lmRng = new Rng(1);
   private runtimes: DroneRuntime[] = [];
   private byId = new Map<string, DroneRuntime>();
   private docks = new Map<string, Dock>();
@@ -235,6 +238,9 @@ export class LocalSimEngine implements SimEngine {
   private kitchens: KitchenState[] = [];
   private kitchenByStore = new Map<string, KitchenState>();
   private runners: RunnerState[] = [];
+  private couriers: CourierState[] = [];
+  private stationQueues: StationQueueState[] = [];
+  private stationQueueById = new Map<string, StationQueueState>();
   private firstMileScale: number | undefined;
 
   // 날씨·바람 (사용자가 정한 날씨는 초기화해도 유지한다)
@@ -291,6 +297,7 @@ export class LocalSimEngine implements SimEngine {
 
     this.stepCount = 0;
     this.rng = new Rng(seed);
+    this.lmRng = new Rng(seed * 7919 + 17);
     this.orders = [];
     this.ordersById.clear();
     this.queue = [];
@@ -343,6 +350,15 @@ export class LocalSimEngine implements SimEngine {
       const n = kitchenProfile(config, st.id).runners;
       for (let i = 0; i < n; i++) {
         this.runners.push({ id: `${st.id}#${i + 1}`, storeId: st.id, dockId: st.dockId, phase: 'IDLE', orderIds: [], startStep: 0, endStep: 0 });
+      }
+    }
+
+    this.stationQueues = map.stations.map((st) => ({ stationId: st.id, queue: [] }));
+    this.stationQueueById = new Map(this.stationQueues.map((q) => [q.stationId, q]));
+    this.couriers = [];
+    for (const st of map.stations) {
+      for (let i = 0; i < st.couriers; i++) {
+        this.couriers.push({ id: `${st.id}#${i + 1}`, stationId: st.id, phase: 'IDLE', orderIds: [], buildingId: null, floor: 1, startStep: 0, endStep: 0, deliverStep: 0 });
       }
     }
 
@@ -410,6 +426,8 @@ export class LocalSimEngine implements SimEngine {
       hazardSettings: this.hazardSettings,
       kitchens: this.kitchens,
       runners: this.runners,
+      couriers: this.couriers,
+      stationQueues: this.stationQueues,
       firstMileScale: this.firstMileScale,
       weather: this.weatherSnapshot(),
     };
@@ -503,6 +521,7 @@ export class LocalSimEngine implements SimEngine {
     this.processHazardTimeline();
     this.processKitchens(step);
     this.processRiders(step);
+    this.processCouriers(step);
 
     if (this.peak && step >= this.peak.nextStep) {
       this.createOrder();
@@ -621,10 +640,9 @@ export class LocalSimEngine implements SimEngine {
         const o = m.orderId ? this.ordersById.get(m.orderId) : undefined;
         if (o) {
           o.t.landed = this.time;
-          // 스테이션 → 문 앞 인계(단지 배송원 대기열)는 M6 에서 모델링. 지금은 착륙 즉시 완료로 처리
-          o.status = 'DELIVERED';
-          o.t.delivered = this.time;
-          this.emit({ type: 'ORDER_DELIVERED', orderId: o.id });
+          // 스테이션 배송원 대기열로: 배송원이 문 앞까지 나른다
+          o.status = 'AT_STATION';
+          (this.stationQueueById.get(m.stationId) ?? this.stationQueues[0])?.queue.push(o.id);
         }
         break;
       }
@@ -1663,7 +1681,8 @@ export class LocalSimEngine implements SimEngine {
     const o = this.ordersById.get(m.orderId);
     m.orderId = null;
     rt.drone.orderId = null;
-    if (!o || o.status === 'DELIVERED') return;
+    // 이미 스테이션에 내려놓은 주문은 배송원이 맡는다
+    if (!o || o.status === 'DELIVERED' || o.t.landed !== undefined) return;
     o.status = 'WAITING_DRONE';
     o.droneId = null;
     delete o.t.assigned;
@@ -1676,7 +1695,7 @@ export class LocalSimEngine implements SimEngine {
 
   private failOrder(orderId: string, why: string) {
     const o = this.ordersById.get(orderId);
-    if (!o || o.status === 'DELIVERED' || o.status === 'FAILED') return;
+    if (!o || o.status === 'DELIVERED' || o.status === 'FAILED' || o.t.landed !== undefined) return;
     o.status = 'FAILED';
     this.safety.ordersFailed++;
     this.log('bad', `주문 ${o.id} 배송 실패 (${why})`);
@@ -1874,6 +1893,67 @@ export class LocalSimEngine implements SimEngine {
         r.endStep = step + this.fmSteps(walk);
       } else if (r.phase === 'BACK' && step >= r.endStep) {
         r.phase = 'IDLE';
+      }
+    }
+  }
+
+  // ── 라스트 마일: 스테이션 → 문 앞 ──
+
+  /** 배율과 무관한 실제 시간 (라스트 마일은 공정 시간 배율을 적용하지 않는다) */
+  private realSteps(sec: number): number {
+    return Math.max(1, Math.round(sec / this.dt));
+  }
+
+  private processCouriers(step: number) {
+    const lm = this.config.lastMile;
+    for (const c of this.couriers) {
+      if (c.phase === 'IDLE') {
+        const q = this.stationQueueById.get(c.stationId);
+        if (!q) continue;
+        const batch = takeBatch(q.queue, (id) => this.ordersById.get(id)!.destBuildingId, lm.batchMax);
+        if (!batch) continue;
+        const station = this.map.stations.find((s) => s.id === c.stationId)!;
+        const b = this.map.buildings.find((x) => x.id === batch.buildingId);
+        const floors = b ? floorsOf(this.config, b) : 1;
+        // 묶음에서 가장 높은 층까지 올라간다
+        let top = 1;
+        for (let i = 0; i < batch.orderIds.length; i++) top = Math.max(top, 1 + Math.floor(this.lmRng.next() * floors));
+        c.orderIds = batch.orderIds;
+        c.buildingId = batch.buildingId;
+        c.floor = top;
+        c.phase = 'TO_DOOR';
+        c.startStep = step;
+        c.endStep = step + this.realSteps(walkSec(this.config, courierPath(this.map, station, batch.buildingId)));
+        for (const id of c.orderIds) {
+          const o = this.ordersById.get(id)!;
+          o.status = 'LAST_MILE';
+          o.t.courierPickup = this.time;
+        }
+      } else if (c.phase === 'TO_DOOR' && step >= c.endStep) {
+        const t = inBuildingSec(this.config, c.floor, c.orderIds.length, this.lmRng.range(lm.elevatorWaitMinSec, lm.elevatorWaitMaxSec));
+        c.phase = 'IN_BUILDING';
+        c.startStep = step;
+        c.deliverStep = step + this.realSteps(t.deliver);
+        c.endStep = step + this.realSteps(t.total);
+      } else if (c.phase === 'IN_BUILDING') {
+        if (c.orderIds.length && step >= c.deliverStep) {
+          for (const id of c.orderIds) {
+            const o = this.ordersById.get(id)!;
+            o.status = 'DELIVERED';
+            o.t.delivered = this.time;
+            this.emit({ type: 'ORDER_DELIVERED', orderId: o.id });
+          }
+          c.orderIds = [];
+        }
+        if (step >= c.endStep) {
+          const station = this.map.stations.find((s) => s.id === c.stationId)!;
+          c.phase = 'BACK';
+          c.startStep = step;
+          c.endStep = step + this.realSteps(walkSec(this.config, courierPath(this.map, station, c.buildingId!)));
+        }
+      } else if (c.phase === 'BACK' && step >= c.endStep) {
+        c.phase = 'IDLE';
+        c.buildingId = null;
       }
     }
   }

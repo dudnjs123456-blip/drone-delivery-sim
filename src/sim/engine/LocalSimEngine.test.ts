@@ -203,7 +203,8 @@ describe('LocalSimEngine: 시간-공간 예약과 이격 거리', () => {
         for (let j = i + 1; j < air.length; j++) minDist = Math.min(minDist, dist(air[i], air[j]));
     });
     const s = e.getSnapshot();
-    return { s, maxAirborne, minDist, delivered: s.orders.filter((o) => o.status === 'DELIVERED').length };
+    // 비행 안전 시험이므로 드론이 스테이션까지 실어 나른 주문 수를 센다 (문 앞 인계는 배송원 몫)
+    return { s, maxAirborne, minDist, delivered: s.orders.filter((o) => o.t.landed !== undefined).length };
   }
 
   it('예약 테이블을 쓰면 드론 10대 이상이 동시에 날아도 15m 이격을 지킨다', () => {

@@ -110,6 +110,24 @@ export interface SimConfig {
     /** 운항 중단 중 도크에서 이 시간 넘게 기다린 주문은 라이더로 넘긴다 (s) */
     fallbackAfterSec: number;
   };
+  /** 스테이션 → 문 앞 (라스트 마일): 단지 배송원 */
+  lastMile: {
+    /** 걷는 속도 (m/s) */
+    walkSpeedMs: number;
+    /** 직선 거리 대비 실제 보행 거리 (단지 보도·출입구 우회) */
+    detourFactor: number;
+    /** 엘리베이터 기다리는 시간 범위 (s) */
+    elevatorWaitMinSec: number;
+    elevatorWaitMaxSec: number;
+    /** 엘리베이터 속도 (m/s, 중간 정차 포함 평균) */
+    elevatorSpeedMs: number;
+    /** 층 높이 (m) */
+    floorHeightM: number;
+    /** 문 앞 인계 1건 (s) */
+    handoffSec: number;
+    /** 같은 동으로 가는 주문을 한 번에 들고 가는 최대 수 */
+    batchMax: number;
+  };
   traffic: {
     /** 드론 간 최소 이격 거리 (m). 예약 테이블 셀 크기로도 쓴다 */
     minSeparationM: number;
@@ -249,6 +267,16 @@ export const defaultConfig: SimConfig = {
     batteryRefTempC: 15,
     sensorRainPerMmH: 0.02,
     sensorFullVisibilityM: 1000,
+  },
+  lastMile: {
+    walkSpeedMs: 1.2,
+    detourFactor: 1.3,
+    elevatorWaitMinSec: 10,
+    elevatorWaitMaxSec: 90,
+    elevatorSpeedMs: 1.5,
+    floorHeightM: 3,
+    handoffSec: 30,
+    batchMax: 3,
   },
   rider: {
     pickupWaitSec: 240,

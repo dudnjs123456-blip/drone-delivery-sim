@@ -46,9 +46,9 @@ describe('주방 → 포장 → 운반 → 적재 → 이륙', () => {
       return o.status === 'DELIVERED';
     });
     // 직원이 비어 있으면 포장이 끝난 스텝에 바로 들고 나가므로 READY 는 건너뛸 수 있다
-    expect(seen.filter((x) => x !== 'READY')).toEqual(['KITCHEN_QUEUE', 'COOKING', 'PACKING', 'TO_DOCK', 'WAITING_DRONE', 'LOADING', 'IN_FLIGHT', 'DELIVERED']);
+    expect(seen.filter((x) => x !== 'READY')).toEqual(['KITCHEN_QUEUE', 'COOKING', 'PACKING', 'TO_DOCK', 'WAITING_DRONE', 'LOADING', 'IN_FLIGHT', 'AT_STATION', 'LAST_MILE', 'DELIVERED']);
     const t = o.t;
-    const order = [t.created, t.cookStart, t.cookDone, t.packStart, t.packDone, t.pickedUp, t.atDock, t.assigned, t.loadStart, t.takeoff, t.landed, t.delivered];
+    const order = [t.created, t.cookStart, t.cookDone, t.packStart, t.packDone, t.pickedUp, t.atDock, t.assigned, t.loadStart, t.takeoff, t.landed, t.courierPickup, t.delivered];
     for (let i = 1; i < order.length; i++) expect(order[i]!).toBeGreaterThanOrEqual(order[i - 1]!);
 
     const prof = kitchenProfile(defaultConfig, 'store-cafe');
@@ -75,7 +75,7 @@ describe('주방 → 포장 → 운반 → 적재 → 이륙', () => {
     });
     expect(maxCooking).toBe(prof.maxCooking);
     expect(sawQueue).toBe(true);
-  });
+  }, 20_000);
 
   it('직원은 준비된 주문을 한 번에 여러 개(최대 정원) 나른다', () => {
     const e = engine(0);

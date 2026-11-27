@@ -11,6 +11,7 @@ import { CameraRig } from './CameraRig';
 import { DronePaths } from './DronePaths';
 import { HazardsLayer } from './HazardsLayer';
 import { ReactionMarkers } from './ReactionMarkers';
+import { LastMileActivity } from './LastMile';
 import { StoreActivity } from './StoreActivity';
 import { Drones } from './Drones';
 import { Docks, NoFlyZones, Stations, Stores } from './Facilities';
@@ -89,6 +90,7 @@ export default function SimCanvas() {
       <DronePaths />
       <HazardsLayer />
       <StoreActivity />
+      <LastMileActivity />
       <ReactionMarkers />
 
       <LabelProjector />

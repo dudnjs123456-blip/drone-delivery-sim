@@ -6,6 +6,7 @@
 import type { SimConfig } from '../config';
 import type { HazardLogEntry, HazardSettings, HazardSpec, HazardState, ResponsePolicies, SafetyStats } from '../hazards/types';
 import type { KitchenState, RunnerState } from '../orders/firstMile';
+import type { CourierState, StationQueueState } from '../orders/lastMile';
 import type { WeatherSnapshot, WeatherState } from '../wind/weather';
 import type { Drone, FlightPhase, MapData, Order, WindState } from '../types';
 
@@ -92,6 +93,10 @@ export interface SimSnapshot {
   kitchens: readonly KitchenState[];
   /** 가게 → 도크 운반 직원 */
   runners: readonly RunnerState[];
+  /** 스테이션 → 문 앞 단지 배송원 */
+  couriers: readonly CourierState[];
+  /** 스테이션별 배송원 대기열 */
+  stationQueues: readonly StationQueueState[];
   firstMileScale: number;
   weather: WeatherSnapshot;
 }

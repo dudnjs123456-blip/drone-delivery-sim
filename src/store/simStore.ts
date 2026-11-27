@@ -15,6 +15,7 @@ import { type PlanResult, PathPlanner } from '@/sim/pathfinding/planner';
 import type { HazardLogEntry, HazardSettings, HazardSpec, HazardState, ResponsePolicies, SafetyStats } from '@/sim/hazards/types';
 import { kitchenProfile } from '@/sim/orders/firstMile';
 import { SCENARIOS, type ScenarioRun, scenarioResult } from './scenarios';
+import { type DashboardStats, type SegmentKey, computeDashboard } from './orderStats';
 import type { DroneWeatherEffect, FlightPhase, Order, OrderStatus, RouteInfo, Vec3 } from '@/sim/types';
 import type { WeatherSnapshot, WeatherState } from '@/sim/wind/weather';
 
@@ -88,17 +89,7 @@ const MAX_TOASTS = 5;
 let toastSeq = 0;
 
 /** 주문 1건의 구간 (완료 주문 평균) */
-export const ORDER_SEGMENTS = [
-  { key: 'kitchenWait', label: '주방 대기', from: 'created', to: 'cookStart', color: '#94a3b8' },
-  { key: 'cook', label: '조리', from: 'cookStart', to: 'cookDone', color: '#f97316' },
-  { key: 'pack', label: '포장', from: 'cookDone', to: 'packDone', color: '#a16207' },
-  { key: 'carryWait', label: '운반 대기', from: 'packDone', to: 'pickedUp', color: '#d6d3d1' },
-  { key: 'carry', label: '도크까지', from: 'pickedUp', to: 'atDock', color: '#db2777' },
-  { key: 'droneWait', label: '드론 대기', from: 'atDock', to: 'loadStart', color: '#64748b' },
-  { key: 'load', label: '적재', from: 'loadStart', to: 'takeoff', color: '#7c3aed' },
-  { key: 'flight', label: '비행', from: 'takeoff', to: 'landed', color: '#0284c7' },
-] as const;
-export type SegmentKey = (typeof ORDER_SEGMENTS)[number]['key'];
+export { ORDER_SEGMENTS, SEGMENT_GROUPS, type SegmentKey } from './orderStats';
 
 export interface KitchenView {
   storeId: string;
@@ -135,6 +126,35 @@ export interface OrderSummary {
   recent: Order[];
 }
 
+export interface CourierView {
+  id: string;
+  stationId: string;
+  phase: 'IDLE' | 'TO_DOOR' | 'IN_BUILDING' | 'BACK';
+  carrying: number;
+  buildingId: string | null;
+  floor: number;
+}
+
+export interface StationView {
+  stationId: string;
+  /** 배송원을 기다리는 주문 */
+  queue: number;
+  busy: number;
+  couriers: number;
+}
+
+/** 대시보드 추세 그래프용 표본 (10초마다) */
+export interface HistorySample {
+  t: number;
+  airborne: number;
+  delivered: number;
+  /** 스테이션 대기 + 드론 대기 */
+  waiting: number;
+}
+
+export const HISTORY_EVERY_SEC = 10;
+const HISTORY_MAX = 360;
+
 interface SimUiState {
   paused: boolean;
   speed: number;
@@ -152,6 +172,10 @@ interface SimUiState {
   hazardSettings: HazardSettings;
   kitchens: KitchenView[];
   runners: RunnerView[];
+  couriers: CourierView[];
+  stations: StationView[];
+  dashboard: DashboardStats;
+  history: HistorySample[];
   firstMileScale: number;
   scenario: ScenarioRun | null;
   toasts: Toast[];
@@ -260,9 +284,43 @@ function readKitchens(): KitchenView[] {
   }));
 }
 
-function summarizeOrders(orders: readonly Order[]): OrderSummary {
+function readCouriers(): CourierView[] {
+  return engine.getSnapshot().couriers.map((c) => ({
+    id: c.id,
+    stationId: c.stationId,
+    phase: c.phase,
+    carrying: c.orderIds.length,
+    buildingId: c.buildingId,
+    floor: c.floor,
+  }));
+}
+
+function readStations(): StationView[] {
+  const snap = engine.getSnapshot();
+  return defaultMap.stations.map((st) => {
+    const cs = snap.couriers.filter((c) => c.stationId === st.id);
+    return {
+      stationId: st.id,
+      queue: snap.stationQueues.find((q) => q.stationId === st.id)?.queue.length ?? 0,
+      busy: cs.filter((c) => c.phase !== 'IDLE').length,
+      couriers: cs.length,
+    };
+  });
+}
+
+function nextHistory(prev: HistorySample[], time: number, drones: readonly { phase: FlightPhase }[], dash: DashboardStats, stations: StationView[], shelf: number): HistorySample[] {
+  // 초기화하면 시각이 되돌아간다
+  if (prev.length && time < prev[prev.length - 1].t) prev = [];
+  const bucket = Math.floor(time / HISTORY_EVERY_SEC) * HISTORY_EVERY_SEC;
+  if (prev.length && prev[prev.length - 1].t >= bucket) return prev;
+  const airborne = drones.filter((d) => d.phase !== 'IDLE' && d.phase !== 'LANDED' && d.phase !== 'FAILED').length;
+  const waiting = stations.reduce((a, s) => a + s.queue, 0) + shelf;
+  const next = [...prev, { t: bucket, airborne, delivered: dash.delivered, waiting }];
+  return next.length > HISTORY_MAX ? next.slice(-HISTORY_MAX) : next;
+}
+
+function summarizeOrders(orders: readonly Order[], dashboard: DashboardStats): OrderSummary {
   const byStatus: Partial<Record<OrderStatus, number>> = {};
-  const segSum: Partial<Record<SegmentKey, number>> = {};
   const shelfByDock: Record<string, number> = {};
   let waitSum = 0;
   let totalSum = 0;
@@ -273,21 +331,13 @@ function summarizeOrders(orders: readonly Order[]): OrderSummary {
       const dock = defaultMap.stores.find((st) => st.id === o.storeId)?.dockId ?? '';
       shelfByDock[dock] = (shelfByDock[dock] ?? 0) + 1;
     }
-    if (o.status === 'DELIVERED') {
-      for (const seg of ORDER_SEGMENTS) {
-        const a = o.t[seg.from];
-        const b = o.t[seg.to];
-        if (a !== undefined && b !== undefined) segSum[seg.key] = (segSum[seg.key] ?? 0) + (b - a);
-      }
-    }
     if (o.status === 'DELIVERED' && o.t.takeoff !== undefined && o.t.delivered !== undefined) {
       waitSum += o.t.takeoff - o.t.created;
       totalSum += o.t.delivered - o.t.created;
       done++;
     }
   }
-  const avgSegments: Partial<Record<SegmentKey, number>> = {};
-  if (done) for (const k of Object.keys(segSum) as SegmentKey[]) avgSegments[k] = segSum[k]! / done;
+  const avgSegments: Partial<Record<SegmentKey, number>> = dashboard.segAvg;
   return {
     total: orders.length,
     byStatus,
@@ -305,7 +355,7 @@ export const useSimStore = create<SimUiState>((set, get) => ({
   time: 0,
   drones: readDrones(),
   phaseLog: [],
-  orders: summarizeOrders([]),
+  orders: summarizeOrders([], computeDashboard([], 0)),
   traffic: engine.getSnapshot().traffic,
   alerts: [],
   peakOrdersPerMin: null,
@@ -316,6 +366,10 @@ export const useSimStore = create<SimUiState>((set, get) => ({
   hazardSettings: engine.getSnapshot().hazardSettings,
   kitchens: readKitchens(),
   runners: [],
+  couriers: readCouriers(),
+  stations: readStations(),
+  dashboard: computeDashboard([], 0),
+  history: [],
   firstMileScale: engine.getSnapshot().firstMileScale,
   scenario: null,
   toasts: [],
@@ -428,6 +482,8 @@ export const useSimStore = create<SimUiState>((set, get) => ({
     const snap = engine.getSnapshot();
     tickScenario(get().scenario, snap, (scenario) => set({ scenario }));
     const log = snap.phaseLog;
+    const dashboard = computeDashboard(snap.orders, snap.time);
+    const stations = readStations();
     set((s) => ({
       time: snap.time,
       drones: readDrones(),
@@ -436,7 +492,18 @@ export const useSimStore = create<SimUiState>((set, get) => ({
         s.phaseLog.length === log.length && s.phaseLog[s.phaseLog.length - 1] === log[log.length - 1]
           ? s.phaseLog
           : log.slice(),
-      orders: summarizeOrders(snap.orders),
+      orders: summarizeOrders(snap.orders, dashboard),
+      dashboard,
+      stations,
+      couriers: readCouriers(),
+      history: nextHistory(
+        s.history,
+        snap.time,
+        snap.drones,
+        dashboard,
+        stations,
+        snap.orders.filter((o) => o.status === 'WAITING_DRONE').length,
+      ),
       traffic: { ...snap.traffic },
       alerts: snap.activeAlerts.length === 0 && s.alerts.length === 0 ? s.alerts : snap.activeAlerts.slice(),
       peakOrdersPerMin: snap.peakOrdersPerMin,

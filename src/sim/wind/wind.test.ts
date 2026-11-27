@@ -176,7 +176,8 @@ describe('엔진: 날씨 영향', () => {
     e.dispatch({ type: 'SET_PEAK_MODE', ordersPerMin: 5 });
     for (let i = 0; i < 900 / DT; i++) e.step(DT);
     const s = e.getSnapshot();
-    expect(s.orders.filter((o) => o.status === 'DELIVERED').length).toBeGreaterThan(20);
+    // 드론이 스테이션까지 실어 나른 주문 (문 앞 인계는 배송원 몫)
+    expect(s.orders.filter((o) => o.t.landed !== undefined).length).toBeGreaterThan(20);
     expect(s.traffic.violationEvents).toBe(0);
   }, 120_000);
 });

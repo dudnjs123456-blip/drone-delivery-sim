@@ -12,6 +12,7 @@ import { LabelLayer } from './labels/LabelLayer';
 import { phaseColor, phaseLabel } from './phase';
 import { HAZARD_CATALOG } from './hazardCatalog';
 import { enuToThree } from './coords';
+import { palette } from './scene/palette';
 import { CameraHelp } from './ui/CameraHelp';
 import { EventToasts } from './ui/EventToasts';
 import { FollowChip } from './ui/FollowChip';
@@ -47,6 +48,8 @@ export default function SimApp() {
       s.kitchens.map((k) => `${k.storeId}:${k.queue}:${k.cooking.length}:${k.packing + k.ready}`).join(','),
       s.runners.map((r) => `${r.id}:${r.phase}:${r.carrying}`).join(','),
       Object.entries(s.orders.shelfByDock).map(([d, n]) => `${d}:${n}`).join(','),
+      s.stations.map((st) => `${st.stationId}:${st.queue}:${st.busy}`).join(','),
+      s.couriers.map((c) => `${c.id}:${c.phase}:${c.carrying}:${c.buildingId}`).join(','),
     ].join('/'),
   );
   // 라벨 텍스트는 단계·배터리·위반 여부가 바뀔 때만 갱신된다 (위치는 매 프레임 Drones 가 갱신)
@@ -98,7 +101,7 @@ export default function SimApp() {
     }
     // 가게 라벨은 주방 현황으로 바꾸고, 운반 직원·도크 선반 라벨을 더한다
     const st = useSimStore.getState();
-    const storeIds = new Set(defaultMap.stores.map((x) => x.id));
+    const storeIds = new Set([...defaultMap.stores.map((x) => x.id), ...defaultMap.stations.map((x) => x.id)]);
     const storeLabels: LabelSpec[] = st.kitchens.map((k) => {
       const s = defaultMap.stores.find((x) => x.id === k.storeId)!;
       const busy = k.queue + k.cooking.length + k.packing + k.ready;
@@ -112,13 +115,36 @@ export default function SimApp() {
     const runnerLabels: LabelSpec[] = st.runners
       .filter((r) => r.phase === 'TO_DOCK')
       .map((r) => ({ id: `runner:${r.id}`, text: `🧑 운반 ${r.carrying}개`, color: '#2563eb', anchor: [0, -1000, 0], dynamic: true }));
+    // 스테이션 라벨에 대기·배송원 현황, 걸어가는 배송원에 목적지
+    const stationLabels: LabelSpec[] = st.stations.map((v) => {
+      const s = defaultMap.stations.find((x) => x.id === v.stationId)!;
+      return {
+        id: s.id,
+        text: `🛬 ${s.name ?? s.id}`,
+        sub: `배송원 ${v.busy}/${v.couriers} 출동${v.queue ? ` · 📦대기 ${v.queue}` : ''}`,
+        color: palette.station,
+        anchor: enuToThree(s.position.x, s.position.y, s.position.z + 10),
+      };
+    });
+    const courierLabels: LabelSpec[] = st.couriers
+      .filter((c) => c.phase === 'TO_DOOR' || c.phase === 'IN_BUILDING')
+      .map((c) => {
+        const b = defaultMap.buildings.find((x) => x.id === c.buildingId);
+        return {
+          id: `courier:${c.id}`,
+          text: c.phase === 'TO_DOOR' ? `🚶 ${b?.name ?? ''} ${c.floor}층` : `🏢 ${b?.name ?? ''} ${c.floor}층 인계`,
+          color: '#15803d',
+          anchor: [0, -1000, 0] as [number, number, number],
+          dynamic: true,
+        };
+      });
     const shelfLabels: LabelSpec[] = defaultMap.docks
       .filter((d) => (st.orders.shelfByDock[d.id] ?? 0) > 0)
       .map((d) => {
         const p = dockShelfPoint(defaultMap, d);
         return { id: `shelf:${d.id}`, text: `📦 적재 대기 ${st.orders.shelfByDock[d.id]}`, color: '#78350f', anchor: enuToThree(p.x, p.y, p.z + 7) };
       });
-    return [...defaultMapLabels.filter((l) => !storeIds.has(l.id)), ...storeLabels, ...runnerLabels, ...shelfLabels, ...droneLabels, ...hazardLabels];
+    return [...defaultMapLabels.filter((l) => !storeIds.has(l.id)), ...storeLabels, ...stationLabels, ...runnerLabels, ...courierLabels, ...shelfLabels, ...droneLabels, ...hazardLabels];
     // hazards 는 hazardKey 가 바뀔 때만 다시 읽으면 된다
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [droneLabelKey, followDroneId, selectedDroneId, hazardKey, storeKey]);

@@ -50,7 +50,7 @@ export function dockShelfPoint(map: MapData, dock: Dock): Vec3 {
   return { ...dock.position };
 }
 
-function nearestOnPolygon(x: number, y: number, poly: readonly Vec2Tuple[]): { x: number; y: number } {
+export function nearestOnPolygon(x: number, y: number, poly: readonly Vec2Tuple[]): { x: number; y: number } {
   let best = { x: poly[0][0], y: poly[0][1] };
   let bestD = Infinity;
   for (let i = 0, j = poly.length - 1; i < poly.length; j = i++) {
