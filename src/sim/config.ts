@@ -3,6 +3,8 @@
  * 단위: 미터(m), 초(s). km/h 는 표시·입력용이며 내부 계산 전에 m/s 로 변환한다.
  */
 
+import type { FleetMode } from './types';
+
 export interface KitchenProfile {
   /** 조리 시간 범위 (s) */
   cookMinSec: number;
@@ -160,6 +162,10 @@ export interface SimConfig {
   };
   /** 가게 → 도크 (퍼스트 마일): 조리·포장·운반·적재 */
   kitchen: {
+    /** 드론 스루: 포장대 해치 → 옥상 패드 선반 (덤웨이터) 한 번 올리는 시간 (s) */
+    thruLiftSec: number;
+    /** 덤웨이터 한 번에 올리는 주문 수 */
+    thruLiftCapacity: number;
     /** 조리·포장·운반 시간에 곱하는 배율 (1 = 실제 시간, 0 = 즉시). 화면에서 바꿀 수 있다 */
     timeScale: number;
     /** 드론에 화물을 싣는 시간 (s). 배율과 무관 */
@@ -212,8 +218,18 @@ export interface SimConfig {
     linkLossHoldSec: number;
   };
   fleet: {
-    /** 운용 드론 수. 도크에 순서대로 나눠 배치한다 */
+    /** 운영 방식 (화면에서 바꿀 수 있다) */
+    mode: FleetMode;
+    /** HUB 방식의 운용 드론 수. 도크에 순서대로 나눠 배치한다 */
     droneCount: number;
+    /** 드론 스루 방식의 가게별 전속 드론 수 */
+    perStore: Record<string, number>;
+    /** 없는 가게의 전속 드론 수 */
+    perStoreDefault: number;
+    /** THRU_SHARED: 공용 도크에 두는 공유 드론 수 (도크에 나눠 배치) */
+    sharedCount: number;
+    /** 지원 나간 공유 드론이 이 시간 동안 할 일이 없으면 소속 도크로 돌아간다 (s) */
+    loanReturnIdleSec: number;
     /** 시험 비행(FLY_MISSION) 기본 탑재 중량 (kg) */
     missionPayloadKg: number;
   };
@@ -304,6 +320,8 @@ export const defaultConfig: SimConfig = {
     maxDepartureDelaySec: 180,
   },
   kitchen: {
+    thruLiftSec: 30,
+    thruLiftCapacity: 4,
     timeScale: 1,
     loadSec: 20,
     defaultProfile: {
@@ -349,7 +367,13 @@ export const defaultConfig: SimConfig = {
     linkLossHoldSec: 30,
   },
   fleet: {
+    mode: 'THRU_SHARED',
     droneCount: 16,
+    // 동시 조리가 많은 치킨(10)·피자(8)는 3대, 분식·카페는 2대. 전속 10 + 공유 6 = 16대 (HUB 와 같은 대수)
+    perStore: { 'store-chicken': 3, 'store-pizza': 3, 'store-bunsik': 2, 'store-cafe': 2 },
+    perStoreDefault: 2,
+    sharedCount: 6,
+    loanReturnIdleSec: 120,
     missionPayloadKg: 1.5,
   },
 };

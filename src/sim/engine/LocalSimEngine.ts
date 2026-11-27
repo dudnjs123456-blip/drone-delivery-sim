@@ -40,7 +40,7 @@ import {
   defaultPolicies,
   emptySafety,
 } from '../hazards/types';
-import { dockLaunchPads, dockParking, stationPads } from '../map/pads';
+import { activeDocks, dockLaunchPads, dockParking, stationPads, storeDockId } from '../map/pads';
 import { type KitchenState, type RunnerState, kitchenProfile } from '../orders/firstMile';
 import { type CourierState, type StationQueueState, courierPath, floorsOf, inBuildingSec, takeBatch, walkSec } from '../orders/lastMile';
 import { distanceToPolygon } from '../pathfinding/obstacles';
@@ -48,7 +48,7 @@ import { type PlanResult, PathPlanner } from '../pathfinding/planner';
 import { type MissionPrediction, predictMission, predictRemaining } from '../traffic/predict';
 import { ReservationTable } from '../traffic/reservationTable';
 import { findSeparationViolations } from '../traffic/separation';
-import type { Dock, Drone, FlightPhase, MapData, Order, RouteInfo, Station, Vec3, WindState } from '../types';
+import type { Dock, Drone, DroneRole, FleetMode, FlightPhase, MapData, Order, RouteInfo, Station, Vec3, WindState } from '../types';
 import { Rng } from '../util/rng';
 import {
   CALM,
@@ -75,6 +75,7 @@ import type {
   SimCommand,
   SimEngine,
   SimEvent,
+  FleetStats,
   SimSnapshot,
   TrafficStats,
 } from './SimEngine';
@@ -84,6 +85,10 @@ const PHASE_LOG_LIMIT = 2000;
 const PAD_WAIT_OFFSET_M = 25;
 /** 격납고 ↔ 패드 지상 이동 표시 시간 (s) */
 const TAXI_SEC = 6;
+/** 이륙한 패드를 놓아 주는 높이·거리 (m): 최소 이격 안에서는 다른 드론이 패드를 쓰지 못한다 */
+const PAD_CLEAR_M = 15;
+/** 같은 옥상의 공용 도크 ↔ 가게 도크 지상 이동 표시 시간 (s) */
+const GROUND_MOVE_SEC = 15;
 /** 버린 경로를 보여 주는 시간 (s) */
 const GHOST_SEC = 20;
 const HAZARD_LOG_LIMIT = 300;
@@ -106,7 +111,10 @@ interface Hold {
 
 interface Mission {
   orderId: string | null;
+  /** 착륙 지점: 스테이션 id, 또는 도크 이동(ferryTo)이면 목적 도크 id */
   stationId: string;
+  /** 다른 도크로 옮겨 가는 비행이면 목적 도크 (착륙하면 임무가 끝나고 그 도크 소속이 된다) */
+  ferryTo: string | null;
   padIndex: number;
   /** 출발·복귀하는 도크 패드 */
   dockPad: Vec3;
@@ -126,6 +134,11 @@ interface Mission {
   emergencyPad: Vec3 | null;
   /** 패드에서 화물 적재를 시작하는 스텝 (= 출발 스텝 - 적재 시간) */
   loadStartStep: number;
+  /** 드론 스루 도크: 격납고 칸(적재 창구)에서 싣고, 출발 직전에만 패드로 올라간다 */
+  bay: boolean;
+  onPad: boolean;
+  /** 이륙한 패드: 충분히 올라가기 전까지 잡고 있는다 (이륙 직후 양보 대기로 패드 위에 멈춰도 다른 드론이 못 들어오게) */
+  liftPad: Vec3 | null;
   /** 패드가 비기를 기다리며 떠 있는 지점 */
   padWait: Vec3 | null;
   loading: boolean;
@@ -143,6 +156,8 @@ interface DroneRuntime {
   slot: Vec3;
   mission: Mission | null;
   linkLostUntilStep: number | null;
+  /** 할 일 없이 대기를 시작한 스텝 (지원 드론 복귀 판단) */
+  idleSinceStep: number;
 }
 
 interface Candidate {
@@ -242,6 +257,9 @@ export class LocalSimEngine implements SimEngine {
   private stationQueues: StationQueueState[] = [];
   private stationQueueById = new Map<string, StationQueueState>();
   private firstMileScale: number | undefined;
+  /** 드론 운영 방식 (초기화해도 유지) */
+  private fleetMode: FleetMode | undefined;
+  private fleetStats: FleetStats = emptyFleetStats();
 
   // 날씨·바람 (사용자가 정한 날씨는 초기화해도 유지한다)
   private weather: WeatherState | undefined;
@@ -285,10 +303,20 @@ export class LocalSimEngine implements SimEngine {
     this.routeCache.clear();
     this.candidateCache.clear();
     this.stepsPerSlot = Math.round(config.traffic.slotSec / this.dt);
-    this.docks = new Map(map.docks.map((d) => [d.id, d]));
+    this.fleetMode ??= config.fleet.mode;
+    const mode = this.fleetMode;
+    const docks = activeDocks(map, mode);
+    this.docks = new Map(docks.map((d) => [d.id, d]));
     this.stations = new Map(map.stations.map((s) => [s.id, s]));
     this.pads = new Map(map.stations.map((s) => [s.id, stationPads(s)]));
-    this.dockPads = new Map(map.docks.map((d) => [d.id, dockLaunchPads(map, d)]));
+    this.dockPads = new Map(docks.map((d) => [d.id, dockLaunchPads(map, d, mode)]));
+    // 도크 사이 이동(공유 드론 지원·복귀)은 도크 패드를 착륙 지점으로 쓰므로 스테이션처럼 등록한다
+    for (const d of docks) {
+      const pads = this.dockPads.get(d.id)!;
+      this.stations.set(d.id, { id: d.id, name: d.name, position: d.position, pads: pads.length, couriers: 0, servesBuildingIds: [] });
+      this.pads.set(d.id, pads);
+    }
+    this.fleetStats = emptyFleetStats();
     this.padBusy.clear();
     this.padLock.clear();
     const { minX, minY, maxX, maxY } = map.bounds;
@@ -343,13 +371,19 @@ export class LocalSimEngine implements SimEngine {
     };
 
     this.firstMileScale ??= config.kitchen.timeScale;
-    this.kitchens = map.stores.map((st) => ({ storeId: st.id, dockId: st.dockId, queue: [], cooking: [], packQueue: [], packing: [], ready: [] }));
+    this.kitchens = map.stores.map((st) => ({ storeId: st.id, dockId: storeDockId(map, st.id, mode), queue: [], cooking: [], packQueue: [], packing: [], ready: [] }));
     this.kitchenByStore = new Map(this.kitchens.map((k) => [k.storeId, k]));
     this.runners = [];
     for (const st of map.stores) {
+      const dockId = storeDockId(map, st.id, mode);
+      if (dockId !== st.dockId) {
+        // 드론 스루: 직원 대신 포장대 해치의 덤웨이터가 옥상 패드 선반까지 올린다
+        this.runners.push({ id: `${st.id}#lift`, kind: 'LIFT', storeId: st.id, dockId, phase: 'IDLE', orderIds: [], startStep: 0, endStep: 0 });
+        continue;
+      }
       const n = kitchenProfile(config, st.id).runners;
       for (let i = 0; i < n; i++) {
-        this.runners.push({ id: `${st.id}#${i + 1}`, storeId: st.id, dockId: st.dockId, phase: 'IDLE', orderIds: [], startStep: 0, endStep: 0 });
+        this.runners.push({ id: `${st.id}#${i + 1}`, kind: 'WALK', storeId: st.id, dockId, phase: 'IDLE', orderIds: [], startStep: 0, endStep: 0 });
       }
     }
 
@@ -362,12 +396,27 @@ export class LocalSimEngine implements SimEngine {
       }
     }
 
-    if (map.docks.length === 0) throw new Error('도크가 없는 지도에서는 드론을 배치할 수 없습니다');
-    const slotsByDock = new Map(map.docks.map((d) => [d.id, dockParking(map, d)]));
+    const hubs = docks.filter((d) => d.kind !== 'THRU');
+    if (hubs.length === 0) throw new Error('도크가 없는 지도에서는 드론을 배치할 수 없습니다');
+    const slotsByDock = new Map(docks.map((d) => [d.id, dockParking(map, d)]));
     const used = new Map<string, number>();
     this.runtimes = [];
-    for (let i = 0; i < config.fleet.droneCount; i++) {
-      const dock = map.docks[i % map.docks.length];
+    // 배치: HUB 는 공용 도크에 돌아가며, 드론 스루는 가게 전속을 먼저, 그다음 공유 드론을 공용 도크에
+    const plan: { dock: Dock; role: DroneRole; storeId: string | null }[] = [];
+    if (mode === 'HUB') {
+      for (let i = 0; i < config.fleet.droneCount; i++) plan.push({ dock: hubs[i % hubs.length], role: 'HUB', storeId: null });
+    } else {
+      for (const st of map.stores) {
+        const dock = this.docks.get(storeDockId(map, st.id, mode))!;
+        const n = config.fleet.perStore[st.id] ?? config.fleet.perStoreDefault;
+        for (let i = 0; i < n; i++) plan.push({ dock, role: 'STORE', storeId: st.id });
+      }
+      if (mode === 'THRU_SHARED') {
+        for (let i = 0; i < config.fleet.sharedCount; i++) plan.push({ dock: hubs[i % hubs.length], role: 'SHARED', storeId: null });
+      }
+    }
+    for (let i = 0; i < plan.length; i++) {
+      const { dock, role, storeId } = plan[i];
       const n = used.get(dock.id) ?? 0;
       const slots = slotsByDock.get(dock.id)!;
       if (n >= slots.length) throw new Error(`도크 ${dock.id} 의 격납고(${slots.length}칸)보다 드론이 많습니다`);
@@ -382,6 +431,10 @@ export class LocalSimEngine implements SimEngine {
         battery: 1,
         payloadKg: 0,
         homeDockId: dock.id,
+        baseDockId: dock.id,
+        role,
+        storeId,
+        ferryTo: null,
         orderId: null,
         path: [],
         pathIndex: 0,
@@ -401,6 +454,7 @@ export class LocalSimEngine implements SimEngine {
         slot,
         mission: null,
         linkLostUntilStep: null,
+        idleSinceStep: 0,
         turb: { x: 0, y: 0, z: 0 },
         lastWind: { x: 0, y: 0, z: 0 },
         windAt: () => ZERO,
@@ -429,6 +483,8 @@ export class LocalSimEngine implements SimEngine {
       couriers: this.couriers,
       stationQueues: this.stationQueues,
       firstMileScale: this.firstMileScale,
+      fleetMode: mode,
+      fleet: this.fleetStats,
       weather: this.weatherSnapshot(),
     };
     this.updateZones(true);
@@ -452,6 +508,7 @@ export class LocalSimEngine implements SimEngine {
     s.policies = this.policies;
     s.hazardSettings = this.hazardSettings;
     s.firstMileScale = this.firstMileScale!;
+    s.fleet = this.fleetStats;
     s.weather = this.weatherSnapshot();
     s.wind = this.wind;
     return s;
@@ -486,6 +543,11 @@ export class LocalSimEngine implements SimEngine {
       }
       case 'SET_POLICIES':
         this.policies = { ...this.policies, ...cmd.policies };
+        return { ok: true };
+      case 'SET_FLEET_MODE':
+        // 드론 배치가 바뀌므로 처음부터 다시 시작한다
+        this.fleetMode = cmd.mode;
+        this.reset();
         return { ok: true };
       case 'SET_FIRST_MILE_SCALE':
         this.firstMileScale = Math.max(0, cmd.scale);
@@ -556,6 +618,14 @@ export class LocalSimEngine implements SimEngine {
       return;
     }
 
+    if (m.liftPad) {
+      const p = m.liftPad;
+      if (d.position.z - p.z > PAD_CLEAR_M || Math.hypot(d.position.x - p.x, d.position.y - p.y) > PAD_CLEAR_M) {
+        this.unlockPad(p, d.id);
+        m.liftPad = null;
+      }
+    }
+
     if (m.hold) {
       if (step >= m.hold.untilStep) {
         this.endHold(rt, m.hold.onEnd);
@@ -569,8 +639,22 @@ export class LocalSimEngine implements SimEngine {
     }
 
     // 적재 시작: 격납고에서 이착륙 패드로 옮겨 화물을 싣는다 (지상이므로 공역 예약은 없다)
+    // 드론 스루는 격납고 칸에서 싣고, 출발 1칸 전에 패드로 옮긴다 (패드는 이착륙에만 쓴다)
+    if (m.progress.stage === 'SCHEDULED' && !m.loading && step >= m.loadStartStep && m.bay) this.startLoading(rt, false);
+    if (m.progress.stage === 'SCHEDULED' && m.bay && m.loading && !m.onPad && step >= m.legs.departStep - this.stepsPerSlot) {
+      if (this.tryLockPad(m.dockPad, d.id)) {
+        m.onPad = true;
+        d.taxi = { from: clone(d.position), to: clone(m.dockPad), start: this.time, end: this.time + this.stepsPerSlot * this.dt * 0.9 };
+        d.position = clone(m.dockPad);
+      } else {
+        const shift = this.stepsPerSlot * 2;
+        m.legs.departStep += shift;
+        d.departAt = m.legs.departStep * this.dt;
+        return;
+      }
+    }
     if (m.progress.stage === 'SCHEDULED' && !m.loading && step >= m.loadStartStep) {
-      if (this.tryLockPad(m.dockPad, d.id)) this.startLoading(rt);
+      if (this.tryLockPad(m.dockPad, d.id)) this.startLoading(rt, true);
       else {
         // 패드에 아직 다른 드론이 있다: 출발을 2초 미룬다
         const shift = this.stepsPerSlot * 2;
@@ -605,14 +689,14 @@ export class LocalSimEngine implements SimEngine {
     }
     const legBefore = leg;
     const ev = stepMission(m.legs, m.progress, d, step, this.limits, dt, rt.windAt);
-    // 패드에서 떠오르는 순간 그 패드를 놓아 준다 (공중 구간은 예약 테이블이 맡는다)
-    if (ev === 'DEPART') this.unlockPad(m.dockPad, d.id);
-    if (ev === 'RETURN_START') this.unlockPad(m.legs.back[0].waypoints[0], d.id);
+    // 패드는 PAD_CLEAR_M 이상 올라간 뒤에 놓아 준다 (공중 구간은 예약 테이블이 맡는다)
+    if (ev === 'DEPART') m.liftPad = m.dockPad;
+    if (ev === 'RETURN_START') m.liftPad = m.legs.back[0].waypoints[0];
     void legBefore;
     const pr = m.progress;
     switch (ev) {
       case 'DEPART': {
-        if (!m.loading) this.startLoading(rt);
+        if (!m.loading) this.startLoading(rt, true);
         d.departAt = null;
         d.path = m.outPath;
         d.route = m.outRoute;
@@ -628,6 +712,10 @@ export class LocalSimEngine implements SimEngine {
         if (pr.stage === 'OUTBOUND') this.setPhase(rt, m.legs.out[pr.legIndex].kind);
         break;
       case 'LANDED': {
+        if (m.ferryTo) {
+          this.finishFerry(rt);
+          return;
+        }
         d.payloadKg = 0;
         d.path = [];
         d.route = null;
@@ -923,6 +1011,7 @@ export class LocalSimEngine implements SimEngine {
     const m = rt.mission!;
     // 격납고로 들어가거나 (비상착륙이면 그대로 남는다)
     if (!m.emergencyPad) this.unlockPad(m.dockPad, d.id);
+    if (m.liftPad) this.unlockPad(m.liftPad, d.id);
     const home = this.dockPads.get(d.homeDockId)!;
     const atHome = !m.emergencyPad || home.some((p) => p.x === m.emergencyPad!.x && p.y === m.emergencyPad!.y);
     rt.mission = null;
@@ -930,7 +1019,9 @@ export class LocalSimEngine implements SimEngine {
     d.route = null;
     d.orderId = null;
     d.cruiseAltM = null;
+    d.ferryTo = null;
     d.velocity = { x: 0, y: 0, z: 0 };
+    rt.idleSinceStep = this.stepCount;
     if (!atHome) {
       // 다른 곳에 비상착륙: 회수 전까지 운용 불가
       this.table.release(d.id, 0);
@@ -994,7 +1085,23 @@ export class LocalSimEngine implements SimEngine {
         const dEarlier = ifStops(earlier.drone, later.drone);
         // 늦게 출발한 쪽이 멈춰서 해결되면 그쪽이, 아니면 더 멀어지는 쪽이 양보한다
         const yielder = dLater >= sepGoal ? later : dEarlier >= sepGoal ? earlier : dLater >= dEarlier ? later : earlier;
-        if (yielder.mission!.hold) continue;
+        if (yielder.mission!.hold) {
+          // 이미 멈춰 있는데도 가깝다 (둘 다 대기 중이거나 바람에 밀림): 양보 대기 중인 쪽이 상대에게서 비켜 선다
+          const d = Math.sqrt(d2);
+          if (d >= sepGoal) continue;
+          const mover = yielder.mission!.hold.reason === 'TRAFFIC' ? yielder : (yielder === later ? earlier : later);
+          const h = mover.mission!.hold;
+          if (!h || h.reason !== 'TRAFFIC') continue;
+          const other = mover === air[i] ? b : a;
+          const me = mover.drone;
+          const ux = (me.position.x - other.position.x) / (d || 1);
+          const uy = (me.position.y - other.position.y) / (d || 1);
+          const uz = (me.position.z - other.position.z) / (d || 1);
+          const push = sepGoal + 2 - d;
+          h.point = { x: me.position.x + ux * push, y: me.position.y + uy * push, z: Math.max(this.config.pathfinding.minAltitudeM, me.position.z + uz * push) };
+          h.untilStep = Math.max(h.untilStep, this.stepCount + Math.round(t.tacticalHoldSec / this.dt));
+          continue;
+        }
         this.startHold(yielder, clone(yielder.drone.position), t.tacticalHoldSec, 'TRAFFIC', 'RESUME');
       }
     }
@@ -1728,7 +1835,7 @@ export class LocalSimEngine implements SimEngine {
     }
     this.table.reserve(d.id, pred.baseSlot, pred.footprint);
     if (!m.emergencyPad && pred.returnStartStep !== null) {
-      this.addBusy(`${m.stationId}#${m.padIndex}`, pred.outDescendStep ?? this.stepCount, pred.returnStartStep, d.id);
+      this.addBusy(this.targetPadKey(m.stationId, m.padIndex), pred.outDescendStep ?? this.stepCount, pred.returnStartStep, d.id);
     }
     this.addBusy(m.dockPadKey, pred.backDescendStep ?? this.stepCount, pred.doneStep + this.stepsPerSlot, d.id);
   }
@@ -1769,6 +1876,11 @@ export class LocalSimEngine implements SimEngine {
   }
 
   private runDispatcher() {
+    this.dispatchOrders();
+    if (this.fleetMode === 'THRU_SHARED' && !this.isSuspended()) this.rebalance();
+  }
+
+  private dispatchOrders() {
     if (this.queue.length === 0) return;
     if (this.isSuspended()) {
       // 운항 중단: 새 출발은 없고, 도크에서 오래 기다린 주문은 라이더로
@@ -1796,16 +1908,21 @@ export class LocalSimEngine implements SimEngine {
         this.log('info', `주문 ${o.id}: ${this.stationName(o.stationId)} 폐쇄 → ${alt.name ?? alt.id}로 배정`);
         o.stationId = alt.id;
       }
-      const store = this.map.stores.find((s) => s.id === o.storeId)!;
+      const dockId = this.kitchenByStore.get(o.storeId)!.dockId;
       const candidates = this.runtimes
-        .filter((r) => !r.mission && r.drone.phase === 'IDLE' && r.drone.swapUntil === null && r.drone.homeDockId === store.dockId)
-        .sort((a, b) => b.drone.battery - a.drone.battery);
+        .filter((r) => !r.mission && r.drone.phase === 'IDLE' && r.drone.swapUntil === null && r.drone.homeDockId === dockId)
+        // 전속 드론을 먼저 쓴다 (지원 나온 공유 드론은 할 일이 없어야 빨리 돌아갈 수 있다)
+        .sort((a, b) => Number(a.drone.role === 'SHARED') - Number(b.drone.role === 'SHARED') || b.drone.battery - a.drone.battery);
       let assigned = false;
       for (const rt of candidates) {
         const res = this.schedule(rt, o.stationId, o.id, o.weightKg);
         if (res.ok) {
           o.droneId = rt.drone.id;
           o.t.assigned = this.time;
+          if (rt.drone.role === 'SHARED') {
+            o.sharedDrone = true;
+            this.fleetStats.sharedOrders++;
+          }
           assigned = true;
           break;
         }
@@ -1868,9 +1985,10 @@ export class LocalSimEngine implements SimEngine {
 
     for (const r of this.runners) {
       const k = this.kitchenByStore.get(r.storeId)!;
-      const walk = this.map.stores.find((x) => x.id === r.storeId)!.walkToDockSec;
+      const lift = r.kind === 'LIFT';
+      const walk = lift ? this.config.kitchen.thruLiftSec : this.map.stores.find((x) => x.id === r.storeId)!.walkToDockSec;
       if (r.phase === 'IDLE' && k.ready.length && !this.isSuspended()) {
-        r.orderIds = k.ready.splice(0, kitchenProfile(this.config, r.storeId).runnerCapacity);
+        r.orderIds = k.ready.splice(0, lift ? this.config.kitchen.thruLiftCapacity : kitchenProfile(this.config, r.storeId).runnerCapacity);
         r.phase = 'TO_DOCK';
         r.startStep = step;
         r.endStep = step + this.fmSteps(walk);
@@ -1958,6 +2076,148 @@ export class LocalSimEngine implements SimEngine {
     }
   }
 
+  // ── 드론 스루: 공유 드론 지원·복귀 ──
+
+  /** 패드 점유 키. 도크 패드는 출발·복귀 키(`도크#d번호`)와 같아야 도크 이동 착륙과 겹치지 않는다 */
+  private targetPadKey(id: string, padIndex: number): string {
+    return this.docks.has(id) ? `${id}#d${padIndex}` : `${id}#${padIndex}`;
+  }
+
+  /** 대략적인 직선 비행 시간 (s): 순항 + 상승·하강 */
+  private etaSec(from: Vec3, to: Vec3): number {
+    const v = this.config.drone.cruiseSpeedKmh / 3.6;
+    const alt = this.config.altitude.cruiseM;
+    const climb = Math.max(0, alt - from.z) / this.config.drone.climbRateMs;
+    const descend = Math.max(0, alt - to.z) / this.config.drone.descentRateMs;
+    return Math.hypot(to.x - from.x, to.y - from.y) / v + climb + descend;
+  }
+
+  /** 도크 격납고를 쓰는(또는 오고 있는) 드론 수 */
+  private dockLoad(dockId: string): number {
+    return this.runtimes.filter((r) => r.drone.phase !== 'FAILED' && (r.drone.homeDockId === dockId || r.drone.ferryTo === dockId)).length;
+  }
+
+  /**
+   * 가게 패드에서 드론을 기다리는 주문이 가게 쪽 드론(대기 중 + 곧 돌아올 드론 + 오고 있는 지원 드론)보다 많으면
+   * 가장 가까운 공유 드론을 보낸다. 지원 나간 드론이 한동안 할 일이 없으면 소속 도크로 돌려보낸다.
+   */
+  private rebalance() {
+    const waitingByStore = new Map<string, number>();
+    for (const id of this.queue) {
+      const o = this.ordersById.get(id)!;
+      waitingByStore.set(o.storeId, (waitingByStore.get(o.storeId) ?? 0) + 1);
+    }
+    const free = (r: DroneRuntime) => !r.mission && r.drone.phase === 'IDLE' && r.drone.swapUntil === null;
+    for (const k of this.kitchens) {
+      const target = this.docks.get(k.dockId);
+      if (target?.kind !== 'THRU') continue;
+      const waiting = waitingByStore.get(k.storeId) ?? 0;
+      if (!waiting) continue;
+      // 공유 드론이 오는 데 걸리는 시간보다 빨리 돌아오는 가게 드론이 있으면 그 드론을 기다린다
+      const nearest = this.runtimes
+        .filter((r) => r.drone.role === 'SHARED' && free(r) && r.drone.homeDockId !== target.id)
+        .reduce((best, r) => Math.min(best, this.etaSec(r.drone.position, target.position)), Infinity);
+      const soon = Number.isFinite(nearest) ? nearest : 0;
+      const supply = this.runtimes.filter((r) => {
+        const d = r.drone;
+        if (d.ferryTo === target.id) return true;
+        if (d.homeDockId !== target.id || d.ferryTo) return false;
+        if (!r.mission) return d.phase === 'IDLE' && (d.swapUntil === null || d.swapUntil - this.time < soon);
+        return d.phase === 'RETURN' && this.etaSec(d.position, target.position) < soon;
+      }).length;
+      let need = waiting - supply;
+      if (need <= 0) continue;
+      const slots = dockParking(this.map, target).length;
+      // 다른 가게에 지원 나가 있어도 그 가게에 기다리는 주문이 없으면 바로 옮겨 간다
+      const donors = this.runtimes
+        .filter((r) => r.drone.role === 'SHARED' && free(r) && r.drone.homeDockId !== target.id)
+        .filter((r) => {
+          const at = this.docks.get(r.drone.homeDockId)!;
+          return at.kind !== 'THRU' || !(waitingByStore.get(at.storeId!) ?? 0);
+        })
+        .sort((a, b) => dist2(a.drone.position, target.position) - dist2(b.drone.position, target.position));
+      for (const rt of donors) {
+        if (need <= 0 || this.dockLoad(target.id) >= slots) break;
+        const from = rt.drone.homeDockId;
+        if (this.docks.get(from)!.buildingId === target.buildingId) {
+          // 같은 옥상: 날지 않고 바닥으로 옮긴다
+          this.fleetStats.loansStarted++;
+          this.settleAt(rt, target.id, GROUND_MOVE_SEC);
+          need--;
+          this.log('info', `공유 드론 ${rt.drone.id}: 같은 옥상 ${this.docks.get(from)?.name ?? from} → ${target.name ?? target.id} 지원 (지상 이동, 기다리는 주문 ${waiting}건)`, undefined, rt.drone.id);
+          continue;
+        }
+        const res = this.schedule(rt, target.id, null, 0, true);
+        if (res.ok) {
+          need--;
+          this.fleetStats.loansStarted++;
+          this.log('info', `공유 드론 ${rt.drone.id}: ${this.docks.get(from)?.name ?? from} → ${target.name ?? target.id} 지원 (기다리는 주문 ${waiting}건)`, undefined, rt.drone.id);
+          continue;
+        }
+        if (res.reason === 'battery') {
+          rt.drone.swapUntil = this.time + this.config.drone.batterySwapSec;
+          continue;
+        }
+        break;
+      }
+    }
+    // 지원 끝: 할 일 없이 기다린 공유 드론은 소속 도크로
+    const idleSteps = Math.round(this.config.fleet.loanReturnIdleSec / this.dt);
+    for (const rt of this.runtimes) {
+      const d = rt.drone;
+      if (d.role !== 'SHARED' || d.homeDockId === d.baseDockId || !free(rt)) continue;
+      if (this.stepCount - rt.idleSinceStep < idleSteps) continue;
+      if (waitingByStore.get(d.storeId ?? '') ?? 0) continue;
+      if (this.dockLoad(d.baseDockId) >= dockParking(this.map, this.docks.get(d.baseDockId)!).length) continue;
+      if (this.docks.get(d.homeDockId)!.buildingId === this.docks.get(d.baseDockId)!.buildingId) {
+        this.settleAt(rt, d.baseDockId, GROUND_MOVE_SEC);
+        this.log('info', `공유 드론 ${d.id}: 지원 끝, ${this.docks.get(d.baseDockId)?.name ?? d.baseDockId}로 복귀 (지상 이동)`, undefined, d.id);
+        continue;
+      }
+      const res = this.schedule(rt, d.baseDockId, null, 0, true);
+      if (res.ok) this.log('info', `공유 드론 ${d.id}: 지원 끝, ${this.docks.get(d.baseDockId)?.name ?? d.baseDockId}로 복귀`, undefined, d.id);
+      else if (res.reason === 'battery') d.swapUntil = this.time + this.config.drone.batterySwapSec;
+    }
+  }
+
+  /** 도크 이동 착륙: 임무를 끝내고 목적 도크 격납고로 들어가 그 도크 소속이 된다 */
+  private finishFerry(rt: DroneRuntime) {
+    const d = rt.drone;
+    const to = rt.mission!.ferryTo!;
+    this.table.release(d.id, 0);
+    this.releaseBusy(d.id);
+    this.unlockAll(d.id);
+    rt.mission = null;
+    d.path = [];
+    d.route = null;
+    d.orderId = null;
+    d.cruiseAltM = null;
+    d.payloadKg = 0;
+    d.departAt = null;
+    d.velocity = { x: 0, y: 0, z: 0 };
+    this.settleAt(rt, to, TAXI_SEC);
+  }
+
+  /** 도크 격납고 빈 칸으로 들어가 그 도크 소속이 된다 (도크 이동 착륙 또는 같은 옥상 지상 이동) */
+  private settleAt(rt: DroneRuntime, to: string, taxiSec: number) {
+    const d = rt.drone;
+    d.ferryTo = null;
+    const dock = this.docks.get(to)!;
+    d.homeDockId = to;
+    d.storeId = dock.kind === 'THRU' ? (dock.storeId ?? null) : null;
+    const taken = new Set(this.runtimes.filter((r) => r !== rt && r.drone.homeDockId === to).map((r) => this.padKey(r.slot)));
+    const slots = dockParking(this.map, dock);
+    rt.slot = slots.find((p) => !taken.has(this.padKey(p))) ?? slots[0];
+    d.taxi = { from: clone(d.position), to: clone(rt.slot), start: this.time, end: this.time + taxiSec };
+    d.position = clone(rt.slot);
+    if (d.alert && !d.linkLostUntil) d.alert = null;
+    rt.idleSinceStep = this.stepCount;
+    this.setPhase(rt, 'IDLE');
+    if (to === d.baseDockId) this.fleetStats.returnsDone++;
+    else this.fleetStats.loansDone++;
+    if (d.battery < this.config.drone.swapBelowBattery) d.swapUntil = this.time + this.config.drone.batterySwapSec;
+  }
+
   // ── 패드 잠금 ──
 
   private padKey(p: Vec3): string {
@@ -1996,12 +2256,15 @@ export class LocalSimEngine implements SimEngine {
     return undefined;
   }
 
-  private startLoading(rt: DroneRuntime) {
+  private startLoading(rt: DroneRuntime, toPad: boolean) {
     const m = rt.mission!;
     const d = rt.drone;
     m.loading = true;
-    d.taxi = { from: clone(d.position), to: clone(m.dockPad), start: this.time, end: this.time + Math.min(TAXI_SEC, this.config.kitchen.loadSec * 0.4) };
-    d.position = clone(m.dockPad);
+    if (toPad) {
+      m.onPad = true;
+      d.taxi = { from: clone(d.position), to: clone(m.dockPad), start: this.time, end: this.time + Math.min(TAXI_SEC, this.config.kitchen.loadSec * 0.4) };
+      d.position = clone(m.dockPad);
+    }
     d.payloadKg = m.payloadKg;
     const o = m.orderId ? this.ordersById.get(m.orderId) : undefined;
     if (o) {
@@ -2042,14 +2305,16 @@ export class LocalSimEngine implements SimEngine {
   }
 
   /** 예약 테이블·패드·배터리를 모두 만족하는 가장 이른 출발을 찾아 임무를 확정한다 */
-  private schedule(rt: DroneRuntime, stationId: string, orderId: string | null, payloadKg: number): ScheduleResult {
+  private schedule(rt: DroneRuntime, stationId: string, orderId: string | null, payloadKg: number, ferry = false): ScheduleResult {
     const station = this.stations.get(stationId)!;
     const pads = this.pads.get(stationId)!;
     const dockId = rt.drone.homeDockId;
     const dPads = this.dockPads.get(dockId)!;
     const t = this.config.traffic;
     const dwellSteps = Math.round(this.config.drone.stationDwellSec / this.dt);
-    const loadSteps = Math.round(this.config.kitchen.loadSec / this.dt);
+    // 도크 이동은 실을 화물이 없다: 패드로 옮기는 시간(1칸)만
+    const loadSteps = ferry ? this.stepsPerSlot : Math.round(this.config.kitchen.loadSec / this.dt);
+    const bay = this.docks.get(dockId)?.kind === 'THRU';
     const baseSlot = Math.floor((this.stepCount + loadSteps) / this.stepsPerSlot) + 1;
     const delaySlots: number[] = [];
     const maxDelay = this.useReservations ? t.maxDepartureDelaySec : 0;
@@ -2087,17 +2352,17 @@ export class LocalSimEngine implements SimEngine {
             }
             const from = departStep + c.pred.outDescendStep;
             const to = departStep + c.pred.returnStartStep;
-            if (this.padKeyOverlaps(`${stationId}#${p}`, from, to)) continue;
+            if (this.padKeyOverlaps(this.targetPadKey(stationId, p), from, to)) continue;
             // 도크 패드: 출발 직전 1칸, 복귀 착륙 직후 1칸 동안 비어 있어야 한다
             const dkey = `${dockId}#d${dp}`;
             const done = departStep + c.pred.doneStep;
             const backDescend = departStep + c.pred.backDescendStep;
-            const padFrom = departStep - Math.max(loadSteps, this.stepsPerSlot);
+            const padFrom = departStep - (bay ? this.stepsPerSlot : Math.max(loadSteps, this.stepsPerSlot));
             if (this.padKeyOverlaps(dkey, padFrom, departStep)) continue;
             if (this.padKeyOverlaps(dkey, backDescend, done + this.stepsPerSlot)) continue;
             if (this.useReservations && !this.table.isFree(rt.drone.id, departSlot, c.pred.footprint)) continue;
 
-            this.commit(rt, c, departStep, departSlot, stationId, orderId, payloadKg, from, to, dkey, departStep - loadSteps);
+            this.commit(rt, c, departStep, departSlot, stationId, orderId, payloadKg, from, to, dkey, departStep - loadSteps, ferry);
             this.addBusy(dkey, padFrom, departStep, rt.drone.id);
             this.addBusy(dkey, backDescend, done + this.stepsPerSlot, rt.drone.id);
             this.trafficDelaySumSec += delay * t.slotSec;
@@ -2168,15 +2433,17 @@ export class LocalSimEngine implements SimEngine {
     padTo: number,
     dockPadKey: string,
     loadStartStep: number,
+    ferry: boolean,
   ) {
     // 예약 테이블을 꺼도 예약은 기록한다 (다시 켰을 때 새 임무가 기존 비행을 피하도록)
     this.table.reserve(rt.drone.id, departSlot, c.pred.footprint);
-    this.addBusy(`${stationId}#${c.padIndex}`, padFrom, padTo, rt.drone.id);
+    this.addBusy(this.targetPadKey(stationId, c.padIndex), padFrom, padTo, rt.drone.id);
 
     // 후보는 캐시에서 공유되므로 경로 배열을 바꿀 수 있게 구간 목록은 복사한다
     rt.mission = {
       orderId,
       stationId,
+      ferryTo: ferry ? stationId : null,
       padIndex: c.padIndex,
       dockPad: c.dockPad,
       dockPadKey,
@@ -2193,6 +2460,9 @@ export class LocalSimEngine implements SimEngine {
       hold: null,
       emergencyPad: null,
       loadStartStep,
+      bay: this.docks.get(rt.drone.homeDockId)?.kind === 'THRU',
+      onPad: false,
+      liftPad: null,
       padWait: null,
       loading: false,
       payloadKg,
@@ -2200,6 +2470,7 @@ export class LocalSimEngine implements SimEngine {
     const d = rt.drone;
     d.departAt = departStep * this.dt;
     d.orderId = orderId;
+    d.ferryTo = ferry ? stationId : null;
     // 화물은 적재를 시작할 때 싣는다
     d.payloadKg = 0;
     d.cruiseAltM = c.outAlt;
@@ -2327,6 +2598,10 @@ function routeInfo(p: Extract<PlanResult, { ok: true }>): RouteInfo {
     expandedNodes: p.expanded,
     computeMs: p.computeMs,
   };
+}
+
+function emptyFleetStats(): FleetStats {
+  return { loansStarted: 0, loansDone: 0, returnsDone: 0, sharedOrders: 0 };
 }
 
 const ZERO: Vec3 = Object.freeze({ x: 0, y: 0, z: 0 }) as Vec3;

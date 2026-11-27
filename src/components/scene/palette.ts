@@ -7,6 +7,8 @@ export const palette = {
   commercialWall: '#d9b48f',
   commercialRoof: '#8a6f58',
   dock: '#f97316',
+  /** 가게 드론 스루 도크 */
+  thru: '#c026d3',
   station: '#2563eb',
   store: '#db2777',
   noFly: '#dc2626',

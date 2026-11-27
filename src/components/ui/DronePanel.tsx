@@ -112,7 +112,16 @@ export function DroneCard({ d }: { d: DroneView }) {
         <span className="rounded px-1.5 py-0.5 text-xs font-semibold text-white" style={{ background: phaseColor[d.phase] }}>
           {phaseLabel[d.phase]}
         </span>
-        <span className="text-xs text-slate-500">기지 {dockName(d.homeDockId)}</span>
+        <span className="text-xs text-slate-500">
+          {d.role === 'STORE'
+            ? `전속 ${dockName(d.baseDockId).replace(' 드론 스루', '')}`
+            : d.role === 'SHARED'
+              ? d.homeDockId === d.baseDockId
+                ? `공유 · ${dockName(d.baseDockId)}`
+                : `공유 · ${dockName(d.homeDockId).replace(' 드론 스루', '')} 지원 중`
+              : `기지 ${dockName(d.homeDockId)}`}
+          {d.ferryTo ? ` → ${dockName(d.ferryTo)}로 이동` : ''}
+        </span>
         <button
           onClick={() => enterFpv(d.id)}
           className="ml-auto rounded bg-slate-800 px-2 py-0.5 text-xs font-medium text-white hover:bg-slate-700"

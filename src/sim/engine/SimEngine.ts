@@ -8,7 +8,7 @@ import type { HazardLogEntry, HazardSettings, HazardSpec, HazardState, ResponseP
 import type { KitchenState, RunnerState } from '../orders/firstMile';
 import type { CourierState, StationQueueState } from '../orders/lastMile';
 import type { WeatherSnapshot, WeatherState } from '../wind/weather';
-import type { Drone, FlightPhase, MapData, Order, WindState } from '../types';
+import type { Drone, FleetMode, FlightPhase, MapData, Order, WindState } from '../types';
 
 export type SimCommand =
   /** 시험 비행: 도크에서 스테이션까지 갔다가 복귀 (M2). droneId 가 없으면 대기 중인 첫 드론 */
@@ -31,11 +31,25 @@ export type SimCommand =
   | { type: 'SET_POLICIES'; policies: Partial<ResponsePolicies> }
   | { type: 'SET_HAZARD_SETTINGS'; settings: Partial<HazardSettings> }
   /** 조리·포장·운반 시간 배율 (1 = 실제, 0 = 즉시) */
-  | { type: 'SET_FIRST_MILE_SCALE'; scale: number };
+  | { type: 'SET_FIRST_MILE_SCALE'; scale: number }
+  /** 드론 운영 방식을 바꾸고 처음부터 다시 시작 */
+  | { type: 'SET_FLEET_MODE'; mode: FleetMode };
 
 export type DispatchResult =
   | { ok: true; droneId?: string; orderId?: string; hazardId?: string; forecastId?: string }
   | { ok: false; reason: string };
+
+/** 드론 스루 공유 드론 지원 통계 */
+export interface FleetStats {
+  /** 가게로 보낸 지원 비행 */
+  loansStarted: number;
+  /** 가게에 도착한 지원 */
+  loansDone: number;
+  /** 소속 도크로 돌아온 지원 드론 */
+  returnsDone: number;
+  /** 공유(지원) 드론이 배정된 주문 */
+  sharedOrders: number;
+}
 
 export interface TrafficStats {
   reservationsEnabled: boolean;
@@ -98,6 +112,8 @@ export interface SimSnapshot {
   /** 스테이션별 배송원 대기열 */
   stationQueues: readonly StationQueueState[];
   firstMileScale: number;
+  fleetMode: FleetMode;
+  fleet: FleetStats;
   weather: WeatherSnapshot;
 }
 

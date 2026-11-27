@@ -5,6 +5,7 @@ import { useMemo, useRef } from 'react';
 import * as THREE from 'three';
 import { defaultConfig } from '@/sim/config';
 import { defaultMap } from '@/sim/map/defaultMap';
+import { activeDocks } from '@/sim/map/pads';
 import { dockShelfPoint } from '@/sim/orders/firstMile';
 import { polygonCentroid } from '@/sim/util/geometry';
 import type { Vec3 } from '@/sim/types';
@@ -76,6 +77,8 @@ function Kitchen({ storeId }: { storeId: string }) {
 
 /** 운반 직원: 경로는 순수 함수로 계산하고 위치만 매 프레임 갱신한다 */
 function Runner({ id, storeId }: { id: string; storeId: string }) {
+  // 드론 스루 덤웨이터: 사람 없이 상자만 오르내린다
+  const lift = id.endsWith('#lift');
   const g = useRef<THREE.Group>(null);
   const boxes = useRef<THREE.Group>(null);
   const tint = useMemo(() => ['#2563eb', '#16a34a', '#9333ea', '#0891b2'][defaultMap.stores.findIndex((s) => s.id === storeId) % 4], [storeId]);
@@ -100,17 +103,18 @@ function Runner({ id, storeId }: { id: string; storeId: string }) {
         c.visible = i < r.orderIds.length;
       });
     }
+    if (lift) g.current.visible = r.phase === 'TO_DOCK';
     setLabelAnchor(`runner:${id}`, p.x, p.z + 11, -p.y);
   });
 
   return (
     <group ref={g} scale={PERSON_SCALE}>
       <group ref={body}>
-      <mesh position={[0, 0.55, 0]} castShadow>
+      <mesh position={[0, 0.55, 0]} castShadow visible={!lift}>
         <capsuleGeometry args={[0.22, 0.6, 4, 10]} />
         <meshStandardMaterial color={tint} />
       </mesh>
-      <mesh position={[0, 1.2, 0]}>
+      <mesh position={[0, 1.2, 0]} visible={!lift}>
         <sphereGeometry args={[0.17, 12, 12]} />
         <meshStandardMaterial color="#fcd34d" />
       </mesh>
@@ -129,21 +133,23 @@ function Runner({ id, storeId }: { id: string; storeId: string }) {
 }
 
 /** 운반 경로의 엘리베이터 (수직 구간) 를 유리 통로로 보여 준다 */
-function elevatorSegment(storeId: string): { at: Vec3; h: number } | null {
+function elevatorSegment(storeId: string, dockId?: string): { at: Vec3; h: number } | null {
   // 경로는 storeRunnerPath 가 캐시하므로 매번 불러도 싸다
-  const p = storeRunnerPath(storeId);
+  const p = storeRunnerPath(storeId, dockId);
   for (let i = 0; i + 1 < p.length; i++) if (Math.abs(p[i + 1].z - p[i].z) > 1) return { at: p[i], h: p[i + 1].z - p[i].z };
   return null;
 }
 
 function Elevator({ storeId }: { storeId: string }) {
-  const seg = elevatorSegment(storeId);
+  const dockId = useSimStore((s) => s.kitchens.find((k) => k.storeId === storeId)?.dockId);
+  const thru = defaultMap.docks.find((d) => d.id === dockId)?.kind === 'THRU';
+  const seg = elevatorSegment(storeId, dockId);
   if (!seg) return null;
   return (
     <group position={[seg.at.x, seg.h / 2, -seg.at.y]}>
       <mesh>
-        <boxGeometry args={[4, seg.h, 4]} />
-        <meshStandardMaterial color="#67e8f9" transparent opacity={0.28} depthWrite={false} />
+        <boxGeometry args={thru ? [2.5, seg.h, 2.5] : [4, seg.h, 4]} />
+        <meshStandardMaterial color={thru ? '#e879f9' : '#67e8f9'} transparent opacity={0.28} depthWrite={false} />
       </mesh>
       <mesh position={[0, seg.h / 2 + 0.4, 0]}>
         <boxGeometry args={[4.6, 0.8, 4.6]} />
@@ -236,6 +242,7 @@ function DockShelf({ dockId }: { dockId: string }) {
 }
 
 export function StoreActivity() {
+  const mode = useSimStore((s) => s.fleetMode);
   const runners = useSimStore((s) => s.runners.map((r) => `${r.id}|${r.storeId}`).join(','));
   return (
     <>
@@ -249,7 +256,7 @@ export function StoreActivity() {
           const [id, storeId] = k.split('|');
           return <Runner key={id} id={id} storeId={storeId} />;
         })}
-      {defaultMap.docks.map((d) => (
+      {activeDocks(defaultMap, mode).map((d) => (
         <DockShelf key={d.id} dockId={d.id} />
       ))}
       {defaultMap.stores.map((s) => (

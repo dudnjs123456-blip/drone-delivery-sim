@@ -3,6 +3,7 @@
 import { useState } from 'react';
 import { defaultConfig } from '@/sim/config';
 import { defaultMap } from '@/sim/map/defaultMap';
+import { activeDocks } from '@/sim/map/pads';
 import { polygonCentroid } from '@/sim/util/geometry';
 import type { OrderStatus } from '@/sim/types';
 import { ORDER_SEGMENTS, type DroneView, engine, useSimStore } from '@/store/simStore';
@@ -11,6 +12,7 @@ import { phaseColor, phaseLabel } from '../phase';
 import { runnerDisplayPos } from '../scenePos';
 import { DroneCard } from './DronePanel';
 import { DashboardPanel } from './DashboardPanel';
+import { FleetSection } from './FleetSection';
 import { HazardPanel } from './HazardPanel';
 import { WeatherPanel } from './WeatherPanel';
 
@@ -140,6 +142,7 @@ function StoresSection() {
   const scale = useSimStore((s) => s.firstMileScale);
   const setScale = useSimStore((s) => s.setFirstMileScale);
   const shelf = useSimStore((s) => s.orders.shelfByDock);
+  const fleetMode = useSimStore((s) => s.fleetMode);
   const requestFocus = useViewStore((s) => s.requestFocus);
   const track = useViewStore((s) => s.track);
   const followRunnerId = useViewStore((s) => s.followRunnerId);
@@ -187,6 +190,7 @@ function StoresSection() {
             const st = defaultMap.stores.find((s) => s.id === k.storeId)!;
             const r = runners.filter((x) => x.storeId === k.storeId);
             const moving = r.find((x) => x.phase === 'TO_DOCK');
+            const lift = r.some((x) => x.kind === 'LIFT');
             return (
               <tr key={k.storeId} className="text-slate-700">
                 <td className="py-0.5">
@@ -208,9 +212,9 @@ function StoresSection() {
                   <button
                     onClick={() => followRunner(k.storeId)}
                     className={`rounded px-1 ${r.some((x) => x.id === followRunnerId) ? 'bg-sky-600 text-white' : 'hover:bg-slate-100'}`}
-                    title="직원을 가까이 따라가기 (다음 운반도 계속 따라감)"
+                    title={lift ? '해치 덤웨이터 가까이 보기' : '직원을 가까이 따라가기 (다음 운반도 계속 따라감)'}
                   >
-                    {moving ? `🧑 ${moving.carrying}개` : r.some((x) => x.phase === 'BACK') ? '복귀 중' : '대기'} 🎥
+                    {moving ? `${lift ? '⬆' : '🧑'} ${moving.carrying}개` : r.some((x) => x.phase === 'BACK') ? (lift ? '내려오는 중' : '복귀 중') : lift ? '해치' : '대기'} 🎥
                   </button>
                 </td>
               </tr>
@@ -219,7 +223,7 @@ function StoresSection() {
         </tbody>
       </table>
       <div className="mt-1 flex flex-wrap gap-1.5 text-[10px] text-slate-500">
-        {defaultMap.docks.map((d) => (
+        {activeDocks(defaultMap, fleetMode).map((d) => (
           <button
             key={d.id}
             onClick={() => requestFocus(d.position.x, d.position.y, 75, { x: 0.3, y: -1 })}
@@ -397,6 +401,7 @@ export function OpsPanel() {
       <div className="space-y-2 overflow-y-auto p-3">
         {tab === 'ops' ? (
           <>
+            <FleetSection />
             <OrdersSection />
             <StoresSection />
             <TrafficSection />

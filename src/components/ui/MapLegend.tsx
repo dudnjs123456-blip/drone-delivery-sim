@@ -1,9 +1,14 @@
 import { palette } from '@/components/scene/palette';
 import { defaultConfig } from '@/sim/config';
+import { activeDocks } from '@/sim/map/pads';
 import type { MapData } from '@/sim/types';
+import { useSimStore } from '@/store/simStore';
 import { WeatherLine } from './WeatherLine';
 
 export function MapLegend({ map }: { map: MapData }) {
+  const mode = useSimStore((s) => s.fleetMode);
+  const thru = activeDocks(map, mode).filter((d) => d.kind === 'THRU').length;
+  const hubNote = mode === 'THRU_SHARED' ? ' (공유 드론 기지)' : mode === 'THRU' ? ' (미사용)' : '';
   const apts = map.buildings.filter((b) => b.kind === 'APARTMENT');
   const coms = map.buildings.filter((b) => b.kind === 'COMMERCIAL');
   const tallest = Math.max(...apts.map((b) => b.heightM));
@@ -12,7 +17,8 @@ export function MapLegend({ map }: { map: MapData }) {
     { color: '#8b95a1', label: `아파트 ${apts.length}개 동 (최고 ${tallest}m)` },
     { color: palette.commercialWall, label: `상가 ${coms.length}개` },
     { color: palette.store, label: `가게 ${map.stores.length}곳` },
-    { color: palette.dock, label: `옥상 이륙 도크 ${map.docks.length}곳` },
+    { color: palette.dock, label: `공용 도크 ${map.docks.filter((d) => d.kind !== 'THRU').length}곳${hubNote}` },
+    ...(thru ? [{ color: palette.thru, label: `가게 드론 스루 도크 ${thru}곳` }] : []),
     { color: palette.station, label: `착륙 스테이션 ${map.stations.length}곳` },
     { color: palette.noFly, label: `비행금지구역 ${map.noFlyZones.length}곳` },
   ];
@@ -20,7 +26,7 @@ export function MapLegend({ map }: { map: MapData }) {
   return (
     <div className="w-64 rounded-lg bg-white/90 p-3 text-sm shadow-lg backdrop-blur">
       <h1 className="text-base font-bold text-slate-900">드론 배송 시뮬레이터</h1>
-      <p className="mb-1 text-xs text-slate-500">{map.name} · M5 날씨·바람</p>
+      <p className="mb-1 text-xs text-slate-500">{map.name} · M7 드론 스루</p>
       <div className="mb-2 rounded bg-slate-50 px-1.5 py-1">
         <WeatherLine />
       </div>

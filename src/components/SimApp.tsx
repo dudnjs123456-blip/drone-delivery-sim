@@ -4,6 +4,7 @@ import dynamic from 'next/dynamic';
 import { useMemo } from 'react';
 import { defaultMap } from '@/sim/map/defaultMap';
 import { defaultConfig } from '@/sim/config';
+import { activeDocks } from '@/sim/map/pads';
 import { dockShelfPoint } from '@/sim/orders/firstMile';
 import { useSimStore } from '@/store/simStore';
 import { useViewStore } from '@/store/viewStore';
@@ -24,6 +25,9 @@ import { SimControls } from './ui/SimControls';
 import { ViewControls } from './ui/ViewControls';
 
 // WebGL 은 브라우저에서만 동작하므로 3D 캔버스는 SSR 에서 제외한다
+/** 도크 짧은 이름: "치킨집 드론 스루" → "치킨집" */
+const dockShort = (id: string) => (defaultMap.docks.find((d) => d.id === id)?.name ?? id).replace(' 드론 스루', '');
+
 const SimCanvas = dynamic(() => import('./scene/SimCanvas'), {
   ssr: false,
   loading: () => <div className="flex h-full items-center justify-center text-slate-500">3D 장면 불러오는 중…</div>,
@@ -50,6 +54,9 @@ export default function SimApp() {
       Object.entries(s.orders.shelfByDock).map(([d, n]) => `${d}:${n}`).join(','),
       s.stations.map((st) => `${st.stationId}:${st.queue}:${st.busy}`).join(','),
       s.couriers.map((c) => `${c.id}:${c.phase}:${c.carrying}:${c.buildingId}`).join(','),
+      // 도크별 드론 배치 (공유 드론 지원)
+      s.fleetMode,
+      s.drones.map((d) => `${d.homeDockId}>${d.ferryTo ?? ''}`).join(','),
     ].join('/'),
   );
   // 라벨 텍스트는 단계·배터리·위반 여부가 바뀔 때만 갱신된다 (위치는 매 프레임 Drones 가 갱신)
@@ -58,7 +65,7 @@ export default function SimApp() {
     const bad = new Set(s.alerts.flatMap((a) => (a.type === 'SEPARATION_VIOLATION' ? a.droneIds : [])));
     return s.drones
       .filter((d) => d.phase !== 'IDLE' || d.departAt !== null)
-      .map((d) => `${d.id}|${d.departAt !== null ? (s.time >= d.departAt - defaultConfig.kitchen.loadSec ? 'LOADING' : 'READY') : d.phase}|${Math.round(d.battery * 100)}|${bad.has(d.id) ? 1 : 0}|${d.alert ?? ''}`)
+      .map((d) => `${d.id}|${d.departAt !== null ? (s.time >= d.departAt - defaultConfig.kitchen.loadSec ? 'LOADING' : 'READY') : d.phase}|${Math.round(d.battery * 100)}|${bad.has(d.id) ? 1 : 0}|${d.alert ?? ''}|${d.ferryTo ?? ''}`)
       .join(',');
   });
 
@@ -67,11 +74,12 @@ export default function SimApp() {
       .split(',')
       .filter(Boolean)
       .map((k) => {
-        const [id, phase, battery, bad, alert] = k.split('|') as [string, keyof typeof phaseLabel | 'READY' | 'LOADING', string, string, string];
+        const [id, phase, battery, bad, alert, ferryTo] = k.split('|') as [string, keyof typeof phaseLabel | 'READY' | 'LOADING', string, string, string, string];
+        const ferry = ferryTo ? `🔁 ${dockShort(ferryTo)}${defaultMap.docks.find((x) => x.id === ferryTo)?.kind === 'THRU' ? ' 지원' : ' 복귀'}` : '';
         const violating = bad === '1';
         return {
           id: `drone:${id}`,
-          text: violating ? `⚠ ${id}` : alert ? `⚠ ${id} ${alert}` : `${id} ${phase === 'READY' ? '출발 대기' : phase === 'LOADING' ? '📦 적재 중' : phaseLabel[phase]}`,
+          text: violating ? `⚠ ${id}` : alert ? `⚠ ${id} ${alert}` : ferry ? `${id} ${ferry}` : `${id} ${phase === 'READY' ? '출발 대기' : phase === 'LOADING' ? '📦 적재 중' : phaseLabel[phase]}`,
           sub: `${battery}%`,
           color: violating || phase === 'FAILED' ? '#dc2626' : alert ? '#c2410c' : phase === 'READY' ? '#b45309' : phase === 'LOADING' ? '#7c3aed' : phaseColor[phase],
           anchor: [0, -1000, 0],
@@ -101,7 +109,27 @@ export default function SimApp() {
     }
     // 가게 라벨은 주방 현황으로 바꾸고, 운반 직원·도크 선반 라벨을 더한다
     const st = useSimStore.getState();
-    const storeIds = new Set([...defaultMap.stores.map((x) => x.id), ...defaultMap.stations.map((x) => x.id)]);
+    const storeIds = new Set([...defaultMap.stores.map((x) => x.id), ...defaultMap.stations.map((x) => x.id), ...defaultMap.docks.map((x) => x.id)]);
+    // 도크 라벨: 운영 방식과 도크별 드론 (공유 드론 지원 포함)
+    const dockLabels: LabelSpec[] = activeDocks(defaultMap, st.fleetMode).map((d) => {
+      const here = st.drones.filter((x) => x.homeDockId === d.id && x.phase !== 'FAILED');
+      const loaned = here.filter((x) => x.role === 'SHARED').length;
+      const sub =
+        d.kind === 'THRU'
+          ? `전속 ${here.length - loaned}대${loaned ? ` + 지원 ${loaned}대` : ''}`
+          : st.fleetMode === 'HUB'
+            ? `${d.pads}패드 · 드론 ${here.length}대`
+            : st.fleetMode === 'THRU'
+              ? '미사용'
+              : `공유 드론 ${here.length}대 대기·운용`;
+      return {
+        id: d.id,
+        text: d.kind === 'THRU' ? `🚦 ${d.name ?? d.id}` : `🛫 ${d.name ?? d.id}`,
+        sub,
+        color: d.kind === 'THRU' ? palette.thru : palette.dock,
+        anchor: enuToThree(d.position.x, d.position.y, d.position.z + (d.kind === 'THRU' ? 12 : 16)),
+      };
+    });
     const storeLabels: LabelSpec[] = st.kitchens.map((k) => {
       const s = defaultMap.stores.find((x) => x.id === k.storeId)!;
       const busy = k.queue + k.cooking.length + k.packing + k.ready;
@@ -114,7 +142,13 @@ export default function SimApp() {
     });
     const runnerLabels: LabelSpec[] = st.runners
       .filter((r) => r.phase === 'TO_DOCK')
-      .map((r) => ({ id: `runner:${r.id}`, text: `🧑 운반 ${r.carrying}개`, color: '#2563eb', anchor: [0, -1000, 0], dynamic: true }));
+      .map((r) => ({
+        id: `runner:${r.id}`,
+        text: r.kind === 'LIFT' ? `⬆ 해치 ${r.carrying}개` : `🧑 운반 ${r.carrying}개`,
+        color: r.kind === 'LIFT' ? palette.thru : '#2563eb',
+        anchor: [0, -1000, 0] as [number, number, number],
+        dynamic: true,
+      }));
     // 스테이션 라벨에 대기·배송원 현황, 걸어가는 배송원에 목적지
     const stationLabels: LabelSpec[] = st.stations.map((v) => {
       const s = defaultMap.stations.find((x) => x.id === v.stationId)!;
@@ -138,13 +172,13 @@ export default function SimApp() {
           dynamic: true,
         };
       });
-    const shelfLabels: LabelSpec[] = defaultMap.docks
+    const shelfLabels: LabelSpec[] = activeDocks(defaultMap, st.fleetMode)
       .filter((d) => (st.orders.shelfByDock[d.id] ?? 0) > 0)
       .map((d) => {
         const p = dockShelfPoint(defaultMap, d);
         return { id: `shelf:${d.id}`, text: `📦 적재 대기 ${st.orders.shelfByDock[d.id]}`, color: '#78350f', anchor: enuToThree(p.x, p.y, p.z + 7) };
       });
-    return [...defaultMapLabels.filter((l) => !storeIds.has(l.id)), ...storeLabels, ...stationLabels, ...runnerLabels, ...courierLabels, ...shelfLabels, ...droneLabels, ...hazardLabels];
+    return [...defaultMapLabels.filter((l) => !storeIds.has(l.id)), ...dockLabels, ...storeLabels, ...stationLabels, ...runnerLabels, ...courierLabels, ...shelfLabels, ...droneLabels, ...hazardLabels];
     // hazards 는 hazardKey 가 바뀔 때만 다시 읽으면 된다
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [droneLabelKey, followDroneId, selectedDroneId, hazardKey, storeKey]);

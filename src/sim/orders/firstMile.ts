@@ -32,6 +32,8 @@ export type RunnerPhase = 'IDLE' | 'TO_DOCK' | 'BACK';
 
 export interface RunnerState {
   id: string;
+  /** WALK: 직원이 엘리베이터로 공용 도크까지, LIFT: 드론 스루 덤웨이터 (주방 → 옥상 패드) */
+  kind: 'WALK' | 'LIFT';
   storeId: string;
   dockId: string;
   phase: RunnerPhase;
@@ -42,6 +44,7 @@ export interface RunnerState {
 
 /** 도크 옥상의 적재 선반 위치 (도크 중심에서 짧은 변 쪽으로) */
 export function dockShelfPoint(map: MapData, dock: Dock): Vec3 {
+  if (dock.shelfAt) return { x: dock.shelfAt[0], y: dock.shelfAt[1], z: dock.position.z };
   const roof = map.buildings.find((b) => b.id === dock.buildingId);
   for (const off of [-11, 11, -6, 6]) {
     const p = { x: dock.position.x, y: dock.position.y + off, z: dock.position.z };
@@ -74,9 +77,10 @@ export function nearestOnPolygon(x: number, y: number, poly: readonly Vec2Tuple[
 /**
  * 직원 운반 경로: 가게 앞(지상) → 도크 건물 엘리베이터(지상) → 옥상 → 적재 선반.
  * 같은 건물이면 엘리베이터가 가게 바로 옆이다.
+ * 드론 스루 도크를 주면 가게 벽의 덤웨이터로 바로 옥상 선반까지 올라가는 경로가 된다.
  */
-export function runnerPath(map: MapData, store: Store): Vec3[] {
-  const dock = map.docks.find((d) => d.id === store.dockId)!;
+export function runnerPath(map: MapData, store: Store, dockId: string = store.dockId): Vec3[] {
+  const dock = map.docks.find((d) => d.id === dockId)!;
   const building = map.buildings.find((b) => b.id === dock.buildingId)!;
   const roofZ = dock.position.z;
   const start = { x: store.position.x, y: store.position.y, z: 0 };

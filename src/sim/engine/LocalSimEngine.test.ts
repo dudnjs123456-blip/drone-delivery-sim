@@ -37,8 +37,8 @@ const run = (e: LocalSimEngine, sec: number, each?: () => void) => {
 };
 
 describe('LocalSimEngine: 드론 1대 비행', () => {
-  it('도크에 순서대로 나눠 격납고 칸에 배치한다', () => {
-    const e = makeEngine(cfgWith({ fleet: { droneCount: 4 } }));
+  it('HUB 방식: 공용 도크에 순서대로 나눠 격납고 칸에 배치한다', () => {
+    const e = makeEngine(cfgWith({ fleet: { droneCount: 4, mode: 'HUB' } }));
     const ds = e.getSnapshot().drones;
     expect(ds.map((d) => d.homeDockId)).toEqual(['dock-a', 'dock-c', 'dock-a', 'dock-c']);
     const slotsA = dockParking(defaultMap, defaultMap.docks[0]);
@@ -151,8 +151,11 @@ describe('LocalSimEngine: 드론 1대 비행', () => {
 });
 
 describe('LocalSimEngine: 주문과 다중 드론', () => {
-  it('주문은 가게의 도크 드론에 배정되고, 담당 스테이션으로 배송된다', () => {
-    const e = makeEngine();
+  it.each([
+    ['HUB', 'dock-c'],
+    ['THRU_SHARED', 'thru-cafe'],
+  ] as const)('%s: 주문은 가게의 도크 드론에 배정되고, 담당 스테이션으로 배송된다', (mode, dockId) => {
+    const e = makeEngine(cfgWith({ fleet: { mode } }));
     const r = e.dispatch({ type: 'CREATE_ORDER', storeId: 'store-cafe', destBuildingId: 'apt-101' });
     expect(r.ok).toBe(true);
     const o = e.getSnapshot().orders[0];
@@ -161,7 +164,7 @@ describe('LocalSimEngine: 주문과 다중 드론', () => {
     run(e, 2);
     expect(o.droneId).not.toBeNull();
     const d = droneById(e, o.droneId!);
-    expect(d.homeDockId).toBe('dock-c');
+    expect(d.homeDockId).toBe(dockId);
     run(e, 400);
     expect(o.status).toBe('DELIVERED');
     expect(o.t.takeoff).toBeGreaterThanOrEqual(o.t.assigned!);

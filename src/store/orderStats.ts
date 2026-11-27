@@ -9,7 +9,7 @@ export const ORDER_SEGMENTS = [
   { key: 'cook', label: '조리', from: 'cookStart', to: 'cookDone', color: '#f97316' },
   { key: 'pack', label: '포장', from: 'cookDone', to: 'packDone', color: '#a16207' },
   { key: 'carryWait', label: '운반 대기', from: 'packDone', to: 'pickedUp', color: '#d6d3d1' },
-  { key: 'carry', label: '도크까지', from: 'pickedUp', to: 'atDock', color: '#db2777' },
+  { key: 'carry', label: '도크·패드까지', from: 'pickedUp', to: 'atDock', color: '#db2777' },
   { key: 'droneWait', label: '드론 대기', from: 'atDock', to: 'loadStart', color: '#64748b' },
   { key: 'load', label: '적재', from: 'loadStart', to: 'takeoff', color: '#7c3aed' },
   { key: 'flight', label: '비행', from: 'takeoff', to: 'landed', color: '#0284c7' },
@@ -21,7 +21,7 @@ export type SegmentKey = (typeof ORDER_SEGMENTS)[number]['key'];
 /** 기획 문서의 5개 큰 구간 (세부 구간을 묶음). 색은 검증한 범주 팔레트 1~5번을 순서대로 (인접 색약 ΔE ≥ 9) */
 export const SEGMENT_GROUPS: { label: string; keys: SegmentKey[]; color: string }[] = [
   { label: '조리 대기·조리·포장', keys: ['kitchenWait', 'cook', 'pack'], color: '#2a78d6' },
-  { label: '도크까지', keys: ['carryWait', 'carry', 'droneWait', 'load'], color: '#eb6834' },
+  { label: '도크·패드까지', keys: ['carryWait', 'carry', 'droneWait', 'load'], color: '#eb6834' },
   { label: '비행', keys: ['flight'], color: '#1baf7a' },
   { label: '스테이션 대기', keys: ['stationWait'], color: '#eda100' },
   { label: '문 앞까지', keys: ['lastMile'], color: '#e87ba4' },
@@ -183,6 +183,7 @@ export function ordersToCsv(orders: readonly Order[], map: MapData): string {
     '방식',
     '상태',
     '드론',
+    '공유 드론',
     ...TIME_COLUMNS.map(([, ko]) => `${ko} 시각(s)`),
     ...ORDER_SEGMENTS.map((s) => `${s.label}(s)`),
     '총 배송 시간(s)',
@@ -197,6 +198,7 @@ export function ordersToCsv(orders: readonly Order[], map: MapData): string {
       o.mode === 'RIDER' ? '라이더' : '드론',
       STATUS_KO[o.status] ?? o.status,
       o.droneId ?? '',
+      o.sharedDrone ? '예' : '',
       ...TIME_COLUMNS.map(([k]) => t[k]),
       ...ORDER_SEGMENTS.map((s) => (o.mode === 'RIDER' ? null : segmentSec(o, s.key))),
       o.t.delivered !== undefined ? o.t.delivered - o.t.created : null,

@@ -48,12 +48,36 @@ export interface Store {
   dockId: string;
   /** 가게 → 도크 도보 이동 시간 (s) */
   walkToDockSec: number;
+  /** 드론 스루 운영 때 쓰는 가게 전용 도크 (주방 해치와 연결된 옥상 패드) */
+  thruDockId?: string;
 }
+
+/**
+ * 드론 운영 방식
+ * - HUB: 모든 드론이 공용 도크에 있고, 직원이 음식을 도크까지 나른다 (기존)
+ * - THRU: 드론 스루 — 가게마다 전속 드론, 주방 해치에서 바로 패드로 올린다
+ * - THRU_SHARED: 드론 스루 + 바쁜 가게에 공용 도크의 공유 드론을 보낸다
+ */
+export type FleetMode = 'HUB' | 'THRU' | 'THRU_SHARED';
+
+/** HUB: 공용 도크 드론, STORE: 가게 전속, SHARED: 공용 기지 소속이지만 가게로 지원 나가는 드론 */
+export type DroneRole = 'HUB' | 'STORE' | 'SHARED';
 
 /** 상가 옥상 이륙 도크 */
 export interface Dock {
   id: string;
   name?: string;
+  /** HUB: 공용 도크(기본), THRU: 가게 전용 드론 스루 도크 */
+  kind?: 'HUB' | 'THRU';
+  /** THRU 도크의 가게 */
+  storeId?: string;
+  /** 드론 스루 운영 때 공용 도크가 쓰는 패드 수 (같은 옥상의 가게 패드와 떨어지도록 앞쪽 패드만 쓴다) */
+  padsWithThru?: number;
+  /** 패드·격납고 위치를 직접 지정 (x, y). 없으면 옥상 모양으로 자동 배치 */
+  padsAt?: Vec2Tuple[];
+  parkingAt?: Vec2Tuple[];
+  /** 적재 선반 위치 (x, y). 없으면 도크 중심 옆 */
+  shelfAt?: Vec2Tuple;
   buildingId: string;
   /** 도크 중심. z 는 옥상 높이와 같아야 한다 */
   position: Vec3;
@@ -111,7 +135,15 @@ export interface Drone {
   /** 남은 배터리 비율 0~1 */
   battery: number;
   payloadKg: number;
+  /** 지금 돌아오는 도크 (공유 드론이 가게에 지원 나가 있으면 그 가게 도크) */
   homeDockId: string;
+  /** 소속 도크 (공유 드론은 지원이 끝나면 여기로 돌아간다) */
+  baseDockId: string;
+  role: DroneRole;
+  /** 전속이면 그 가게, 공유 드론이 지원 중이면 지원 중인 가게 */
+  storeId: string | null;
+  /** 다른 도크로 옮겨 가는 중이면 목적 도크 (가게 지원·복귀) */
+  ferryTo: string | null;
   orderId: string | null;
   /** 현재 비행의 전체 웨이포인트 (이륙·순항·하강 포함) */
   path: Vec3[];
@@ -204,6 +236,8 @@ export interface Order {
   mode: DeliveryMode;
   status: OrderStatus;
   droneId: string | null;
+  /** 공유(지원) 드론이 배송했는지 */
+  sharedDrone?: boolean;
   /** 각 시점의 시뮬레이션 시각(s). 구간 시간은 이 값들의 차이로 계산한다 */
   t: {
     created: number;

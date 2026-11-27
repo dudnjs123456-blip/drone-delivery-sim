@@ -3,6 +3,7 @@
 import { useEffect } from 'react';
 import { defaultConfig } from '@/sim/config';
 import { defaultMap } from '@/sim/map/defaultMap';
+import { activeDocks } from '@/sim/map/pads';
 import { useSimStore } from '@/store/simStore';
 
 export function formatClock(sec: number): string {
@@ -21,6 +22,7 @@ const btn = 'rounded-md px-2.5 py-1.5 text-sm font-medium transition disabled:cu
 export function SimControls() {
   const { paused, speed, time, drones, message, selection, select, togglePause, setSpeed, reset, flyMission } = useSimStore();
   const { dockId, stationId } = selection;
+  const fleetMode = useSimStore((st) => st.fleetMode);
   // 처음 열 때 기본 선택의 경로 미리보기를 계산한다
   useEffect(() => {
     if (!useSimStore.getState().preview) select({});
@@ -59,7 +61,7 @@ export function SimControls() {
           onChange={(e) => select({ dockId: e.target.value })}
           className="rounded border border-slate-200 bg-white px-1.5 py-1 text-sm text-slate-800"
         >
-          {defaultMap.docks.map((d) => (
+          {activeDocks(defaultMap, fleetMode).map((d) => (
             <option key={d.id} value={d.id}>
               {d.name ?? d.id}
             </option>

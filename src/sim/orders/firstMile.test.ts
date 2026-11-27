@@ -21,6 +21,18 @@ const run = (e: LocalSimEngine, sec: number, each?: () => boolean | void) => {
 };
 
 describe('운반 경로', () => {
+  it('드론 스루: 가게 벽에서 바로 옥상으로 올라가 가게 전용 패드 선반에서 끝난다', () => {
+    for (const st of defaultMap.stores) {
+      const dock = defaultMap.docks.find((d) => d.id === st.thruDockId)!;
+      expect(dock.kind).toBe('THRU');
+      const p = runnerPath(defaultMap, st, dock.id);
+      expect(p[0]).toEqual({ x: st.position.x, y: st.position.y, z: 0 });
+      expect(p[p.length - 1]).toEqual(dockShelfPoint(defaultMap, dock));
+      // 가게가 도크 건물에 있으므로 지상 이동이 없다 (바로 올라간다)
+      expect(Math.hypot(p[1].x - p[0].x, p[1].y - p[0].y)).toBeLessThan(1);
+    }
+  });
+
   it('가게 앞 지상에서 시작해 도크 옥상 선반에서 끝난다', () => {
     for (const st of defaultMap.stores) {
       const p = runnerPath(defaultMap, st);
@@ -36,8 +48,8 @@ describe('운반 경로', () => {
 });
 
 describe('주방 → 포장 → 운반 → 적재 → 이륙', () => {
-  it('주문은 단계 순서대로 지나가고, 구간 시각이 차례로 기록된다', () => {
-    const e = engine(1);
+  it.each(['HUB', 'THRU_SHARED'] as const)('%s: 주문은 단계 순서대로 지나가고, 구간 시각이 차례로 기록된다', (mode) => {
+    const e = engine(1, { ...defaultConfig, fleet: { ...defaultConfig.fleet, mode } });
     e.dispatch({ type: 'CREATE_ORDER', storeId: 'store-cafe', destBuildingId: 'apt-109' });
     const o = e.getSnapshot().orders[0];
     const seen: OrderStatus[] = [o.status];
@@ -55,8 +67,8 @@ describe('주방 → 포장 → 운반 → 적재 → 이륙', () => {
     const cook = t.cookDone! - t.cookStart!;
     expect(cook).toBeGreaterThanOrEqual(prof.cookMinSec - DT);
     expect(cook).toBeLessThanOrEqual(prof.cookMaxSec + DT);
-    // 가게 → 도크 도보 시간
-    const walk = defaultMap.stores.find((s) => s.id === 'store-cafe')!.walkToDockSec;
+    // 가게 → 도크: 직원 도보 시간, 드론 스루는 덤웨이터 시간
+    const walk = mode === 'HUB' ? defaultMap.stores.find((s) => s.id === 'store-cafe')!.walkToDockSec : defaultConfig.kitchen.thruLiftSec;
     expect(t.atDock! - t.pickedUp!).toBeCloseTo(walk, 0);
     // 적재 시간
     expect(t.takeoff! - t.loadStart!).toBeCloseTo(defaultConfig.kitchen.loadSec, 0);

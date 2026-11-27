@@ -2,6 +2,7 @@
 
 import type { MouseEvent } from 'react';
 import { palette } from '@/components/scene/palette';
+import { activeDocks } from '@/sim/map/pads';
 import type { MapData } from '@/sim/types';
 import { useSimStore } from '@/store/simStore';
 import { useViewStore } from '@/store/viewStore';
@@ -13,6 +14,7 @@ import { phaseColor } from '../phase';
  */
 export function Minimap({ map }: { map: MapData }) {
   const camera = useViewStore((s) => s.camera);
+  const fleetMode = useSimStore((s) => s.fleetMode);
   const requestFocus = useViewStore((s) => s.requestFocus);
   const pickMode = useViewStore((s) => s.pickMode);
   const picked = useViewStore((s) => s.pickedPoint);
@@ -70,8 +72,16 @@ export function Minimap({ map }: { map: MapData }) {
             strokeWidth={1.5}
           />
         ))}
-        {map.docks.map((d) => (
-          <circle key={d.id} cx={d.position.x} cy={-d.position.y} r={9} fill={palette.dock} stroke="white" strokeWidth={2} />
+        {activeDocks(map, fleetMode).map((d) => (
+          <circle
+            key={d.id}
+            cx={d.position.x}
+            cy={-d.position.y}
+            r={d.kind === 'THRU' ? 6 : 9}
+            fill={d.kind === 'THRU' ? palette.thru : palette.dock}
+            stroke="white"
+            strokeWidth={2}
+          />
         ))}
         {map.stations.map((s) => (
           <rect

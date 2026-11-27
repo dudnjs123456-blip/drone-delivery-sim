@@ -36,11 +36,14 @@ export function droneDisplayPos(d: Drone, out: Vec3 = { x: 0, y: 0, z: 0 }): Vec
 }
 
 const pathCache = new Map<string, Vec3[]>();
-export function storeRunnerPath(storeId: string): Vec3[] {
-  let p = pathCache.get(storeId);
+/** 가게 → 도크 운반 경로 (dockId 를 주면 그 도크까지: 드론 스루 덤웨이터) */
+export function storeRunnerPath(storeId: string, dockId?: string): Vec3[] {
+  const key = `${storeId}>${dockId ?? ''}`;
+  let p = pathCache.get(key);
   if (!p) {
-    p = runnerPath(defaultMap, defaultMap.stores.find((s) => s.id === storeId)!);
-    pathCache.set(storeId, p);
+    const st = defaultMap.stores.find((s) => s.id === storeId)!;
+    p = runnerPath(defaultMap, st, dockId ?? st.dockId);
+    pathCache.set(key, p);
   }
   return p;
 }
@@ -50,7 +53,7 @@ export function runnerDisplayPos(r: RunnerState): { pos: Vec3; moving: boolean }
   const step = simTimeNow() / DT;
   const span = Math.max(1, r.endStep - r.startStep);
   const f = r.phase === 'IDLE' ? 0 : Math.min(1, Math.max(0, (step - r.startStep) / span));
-  return { pos: pointAlongRunnerPath(storeRunnerPath(r.storeId), r.phase === 'BACK' ? 1 - f : f), moving: r.phase !== 'IDLE' && f < 1 };
+  return { pos: pointAlongRunnerPath(storeRunnerPath(r.storeId, r.dockId), r.phase === 'BACK' ? 1 - f : f), moving: r.phase !== 'IDLE' && f < 1 };
 }
 
 const courierPathCache = new Map<string, Vec3[]>();

@@ -6,7 +6,7 @@
 import { create } from 'zustand';
 import { defaultConfig } from '@/sim/config';
 import { LocalSimEngine } from '@/sim/engine/LocalSimEngine';
-import type { PhaseChange, SimEngine, SimEvent, TrafficStats } from '@/sim/engine/SimEngine';
+import type { FleetStats, PhaseChange, SimEngine, SimEvent, TrafficStats } from '@/sim/engine/SimEngine';
 import { SimRunner } from '@/sim/engine/SimRunner';
 import { buildTripLegs, flattenLegs } from '@/sim/flight/route';
 import { defaultMap } from '@/sim/map/defaultMap';
@@ -16,7 +16,7 @@ import type { HazardLogEntry, HazardSettings, HazardSpec, HazardState, ResponseP
 import { kitchenProfile } from '@/sim/orders/firstMile';
 import { SCENARIOS, type ScenarioRun, scenarioResult } from './scenarios';
 import { type DashboardStats, type SegmentKey, computeDashboard } from './orderStats';
-import type { DroneWeatherEffect, FlightPhase, Order, OrderStatus, RouteInfo, Vec3 } from '@/sim/types';
+import type { DroneRole, DroneWeatherEffect, FleetMode, FlightPhase, Order, OrderStatus, RouteInfo, Vec3 } from '@/sim/types';
 import type { WeatherSnapshot, WeatherState } from '@/sim/wind/weather';
 
 export const engine: SimEngine = new LocalSimEngine();
@@ -56,6 +56,10 @@ export interface DroneView {
   battery: number;
   payloadKg: number;
   homeDockId: string;
+  baseDockId: string;
+  role: DroneRole;
+  storeId: string | null;
+  ferryTo: string | null;
   orderId: string | null;
   /** 엔진의 경로 배열 참조 (비행마다 새 배열이 된다) */
   path: readonly Vec3[];
@@ -105,6 +109,7 @@ export interface KitchenView {
 
 export interface RunnerView {
   id: string;
+  kind: 'WALK' | 'LIFT';
   storeId: string;
   phase: 'IDLE' | 'TO_DOCK' | 'BACK';
   carrying: number;
@@ -177,6 +182,8 @@ interface SimUiState {
   dashboard: DashboardStats;
   history: HistorySample[];
   firstMileScale: number;
+  fleetMode: FleetMode;
+  fleet: FleetStats;
   scenario: ScenarioRun | null;
   toasts: Toast[];
   weather: WeatherSnapshot;
@@ -196,6 +203,8 @@ interface SimUiState {
   setPolicies: (p: Partial<ResponsePolicies>) => void;
   setHazardSettings: (s: Partial<HazardSettings>) => void;
   setFirstMileScale: (scale: number) => void;
+  /** 운영 방식 변경 (처음부터 다시 시작) */
+  setFleetMode: (mode: FleetMode) => void;
   /** 원클릭 시나리오 시작. 띄운 드론 id 를 돌려준다 */
   runScenario: (presetId: string) => { ok: true; droneId: string } | { ok: false; text: string };
   dismissToast: (key: number) => void;
@@ -215,6 +224,10 @@ function readDrones(): DroneView[] {
     battery: d.battery,
     payloadKg: d.payloadKg,
     homeDockId: d.homeDockId,
+    baseDockId: d.baseDockId,
+    role: d.role,
+    storeId: d.storeId,
+    ferryTo: d.ferryTo,
     orderId: d.orderId,
     path: d.path,
     pathIndex: d.pathIndex,
@@ -319,7 +332,7 @@ function nextHistory(prev: HistorySample[], time: number, drones: readonly { pha
   return next.length > HISTORY_MAX ? next.slice(-HISTORY_MAX) : next;
 }
 
-function summarizeOrders(orders: readonly Order[], dashboard: DashboardStats): OrderSummary {
+function summarizeOrders(orders: readonly Order[], dashboard: DashboardStats, dockOf: (storeId: string) => string = (id) => defaultMap.stores.find((st) => st.id === id)?.dockId ?? ''): OrderSummary {
   const byStatus: Partial<Record<OrderStatus, number>> = {};
   const shelfByDock: Record<string, number> = {};
   let waitSum = 0;
@@ -328,7 +341,7 @@ function summarizeOrders(orders: readonly Order[], dashboard: DashboardStats): O
   for (const o of orders) {
     byStatus[o.status] = (byStatus[o.status] ?? 0) + 1;
     if (o.status === 'WAITING_DRONE') {
-      const dock = defaultMap.stores.find((st) => st.id === o.storeId)?.dockId ?? '';
+      const dock = dockOf(o.storeId);
       shelfByDock[dock] = (shelfByDock[dock] ?? 0) + 1;
     }
     if (o.status === 'DELIVERED' && o.t.takeoff !== undefined && o.t.delivered !== undefined) {
@@ -371,6 +384,8 @@ export const useSimStore = create<SimUiState>((set, get) => ({
   dashboard: computeDashboard([], 0),
   history: [],
   firstMileScale: engine.getSnapshot().firstMileScale,
+  fleetMode: engine.getSnapshot().fleetMode,
+  fleet: { ...engine.getSnapshot().fleet },
   scenario: null,
   toasts: [],
   weather: engine.getSnapshot().weather,
@@ -435,6 +450,13 @@ export const useSimStore = create<SimUiState>((set, get) => ({
     engine.dispatch({ type: 'SET_FIRST_MILE_SCALE', scale });
     get().publish();
   },
+  setFleetMode: (mode) => {
+    engine.dispatch({ type: 'SET_FLEET_MODE', mode });
+    // 엔진이 처음 상태로 돌아갔으므로 화면 쪽 보간·기록도 처음부터
+    runner.reset();
+    set({ message: null, history: [], scenario: null });
+    get().publish();
+  },
   runScenario: (presetId) => {
     const p = SCENARIOS.find((x) => x.id === presetId);
     if (!p) return { ok: false, text: `없는 시나리오: ${presetId}` };
@@ -492,7 +514,7 @@ export const useSimStore = create<SimUiState>((set, get) => ({
         s.phaseLog.length === log.length && s.phaseLog[s.phaseLog.length - 1] === log[log.length - 1]
           ? s.phaseLog
           : log.slice(),
-      orders: summarizeOrders(snap.orders, dashboard),
+      orders: summarizeOrders(snap.orders, dashboard, (id) => snap.kitchens.find((k) => k.storeId === id)?.dockId ?? ''),
       dashboard,
       stations,
       couriers: readCouriers(),
@@ -515,6 +537,7 @@ export const useSimStore = create<SimUiState>((set, get) => ({
       kitchens: readKitchens(),
       runners: snap.runners.map((r) => ({
         id: r.id,
+        kind: r.kind,
         storeId: r.storeId,
         phase: r.phase,
         carrying: r.orderIds.length,
@@ -522,6 +545,8 @@ export const useSimStore = create<SimUiState>((set, get) => ({
         end: r.endStep * defaultConfig.time.fixedDtSec,
       })),
       firstMileScale: snap.firstMileScale,
+      fleetMode: snap.fleetMode,
+      fleet: s.fleet.loansStarted === snap.fleet.loansStarted && s.fleet.loansDone === snap.fleet.loansDone && s.fleet.returnsDone === snap.fleet.returnsDone && s.fleet.sharedOrders === snap.fleet.sharedOrders ? s.fleet : { ...snap.fleet },
       toasts: nextToasts(s.toasts, s.hazardLog, snap.hazardLog),
       weather: { ...snap.weather, forecasts: [...snap.weather.forecasts] },
     }));

@@ -64,6 +64,11 @@ export function loadMap(raw: unknown): MapData {
   for (const s of map.stores) {
     if (!buildingById.has(s.buildingId)) problems.push(`가게 ${s.id}: 없는 건물 ${s.buildingId}`);
     if (!dockIds.has(s.dockId)) problems.push(`가게 ${s.id}: 없는 도크 ${s.dockId}`);
+    if (s.thruDockId) {
+      const t = map.docks.find((d) => d.id === s.thruDockId);
+      if (!t) problems.push(`가게 ${s.id}: 없는 드론 스루 도크 ${s.thruDockId}`);
+      else if (t.kind !== 'THRU' || t.storeId !== s.id) problems.push(`가게 ${s.id}: ${s.thruDockId} 는 이 가게의 드론 스루 도크가 아닙니다`);
+    }
     if (!(s.walkToDockSec >= 0)) problems.push(`가게 ${s.id}: walkToDockSec 가 음수`);
   }
 

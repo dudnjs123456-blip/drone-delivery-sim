@@ -4,7 +4,8 @@ import { Line } from '@react-three/drei';
 import { useMemo } from 'react';
 import * as THREE from 'three';
 import { defaultMap } from '@/sim/map/defaultMap';
-import { dockLaunchPads, dockParking, stationPads } from '@/sim/map/pads';
+import { activeDocks, dockLaunchPads, dockParking, stationPads } from '@/sim/map/pads';
+import { useSimStore } from '@/store/simStore';
 import type { Dock, NoFlyZone, Station, Store } from '@/sim/types';
 import { type ThreeTuple, enuToThree, vecToThree } from '../coords';
 import { palette } from './palette';
@@ -33,19 +34,41 @@ function Pad({ position, color, radius }: { position: ThreeTuple; color: string;
   );
 }
 
-/** 도크: 옥상 양 끝 이착륙 패드 + 가운데 격납고(대기 칸) */
+/** 격납고 칸들을 덮는 바닥 (중심, 가로·세로) */
+function bayFloor(dock: Dock) {
+  if (dock.kind !== 'THRU') return { x: dock.position.x, y: dock.position.y, w: 17, h: 17 };
+  const slots = dockParking(defaultMap, dock);
+  const xs = slots.map((p) => p.x);
+  const ys = slots.map((p) => p.y);
+  const x0 = Math.min(...xs);
+  const x1 = Math.max(...xs);
+  const y0 = Math.min(...ys);
+  const y1 = Math.max(...ys);
+  return { x: (x0 + x1) / 2, y: (y0 + y1) / 2, w: x1 - x0 + 5, h: y1 - y0 + 5 };
+}
+
+/**
+ * 도크: 옥상 이착륙 패드 + 격납고(대기 칸).
+ * 드론 스루 운영이면 가게 전용 도크(자홍, 패드 1개 + 적재 칸)가 보이고 공용 도크는 앞쪽 패드만 쓴다.
+ */
 export function Docks({ docks }: { docks: Dock[] }) {
+  const mode = useSimStore((s) => s.fleetMode);
+  const active = new Set(activeDocks(defaultMap, mode).map((d) => d.id));
   return (
     <>
-      {docks.map((d) => (
+      {docks
+        .filter((d) => active.has(d.id))
+        .map((d) => {
+          const f = bayFloor(d);
+          return (
         <group key={d.id}>
-          {dockLaunchPads(defaultMap, d).map((p, i) => (
-            <Pad key={i} position={vecToThree(p)} color={palette.dock} radius={5} />
+          {dockLaunchPads(defaultMap, d, mode).map((p, i) => (
+            <Pad key={i} position={vecToThree(p)} color={d.kind === 'THRU' ? palette.thru : palette.dock} radius={5} />
           ))}
-          {/* 격납고 바닥 */}
-          <mesh position={vecToThree({ ...d.position, z: d.position.z + 0.15 })} receiveShadow>
-            <boxGeometry args={[17, 0.3, 17]} />
-            <meshStandardMaterial color="#475569" />
+          {/* 격납고 바닥 (드론 스루는 적재 칸 줄) */}
+          <mesh position={vecToThree({ x: f.x, y: f.y, z: d.position.z + 0.15 })} receiveShadow>
+            <boxGeometry args={[f.w, 0.3, f.h]} />
+            <meshStandardMaterial color={d.kind === 'THRU' ? '#701a75' : '#475569'} />
           </mesh>
           {dockParking(defaultMap, d).map((p, i) => (
             <mesh key={i} position={vecToThree({ ...p, z: p.z + 0.32 })} rotation={[-Math.PI / 2, 0, 0]}>
@@ -54,7 +77,8 @@ export function Docks({ docks }: { docks: Dock[] }) {
             </mesh>
           ))}
         </group>
-      ))}
+          );
+        })}
     </>
   );
 }
