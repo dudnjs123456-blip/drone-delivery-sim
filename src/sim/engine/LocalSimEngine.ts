@@ -43,7 +43,7 @@ import {
 import { activeDocks, dockLaunchPads, dockParking, stationPads, storeDockId } from '../map/pads';
 import { type KitchenState, type RunnerState, kitchenProfile } from '../orders/firstMile';
 import { type CourierState, type StationQueueState, courierPath, floorsOf, inBuildingSec, takeBatch, walkSec } from '../orders/lastMile';
-import { pickBalcony } from '../orders/balcony';
+import { findHousehold, hasDock, householdsOf } from '../orders/households';
 import { distanceToPolygon } from '../pathfinding/obstacles';
 import { type PlanResult, PathPlanner } from '../pathfinding/planner';
 import { type MissionPrediction, predictMission, predictRemaining } from '../traffic/predict';
@@ -596,7 +596,7 @@ export class LocalSimEngine implements SimEngine {
       case 'FLY_MISSION':
         return this.flyMission(cmd);
       case 'CREATE_ORDER':
-        return this.createOrder(cmd.storeId, cmd.destBuildingId);
+        return this.createOrder(cmd.storeId, cmd.destBuildingId, cmd.householdId);
       case 'SET_PEAK_MODE':
         if (cmd.ordersPerMin === null || cmd.ordersPerMin <= 0) this.peak = null;
         else this.peak = { perMin: cmd.ordersPerMin, nextStep: this.stepCount + this.nextArrivalSteps(cmd.ordersPerMin) };
@@ -2033,11 +2033,14 @@ export class LocalSimEngine implements SimEngine {
     return Math.max(1, Math.round(this.rng.exp(60 / perMin) / this.dt));
   }
 
-  private createOrder(storeId?: string, destBuildingId?: string): DispatchResult {
+  private createOrder(storeId?: string, destBuildingId?: string, householdId?: string): DispatchResult {
     const store = storeId ? this.map.stores.find((s) => s.id === storeId) : this.rng.pick(this.map.stores);
     if (!store) return { ok: false, reason: `없는 가게: ${storeId}` };
+    const picked = householdId ? findHousehold(this.map, this.config, householdId) : undefined;
+    if (householdId && !picked) return { ok: false, reason: `없는 집: ${householdId}` };
     const apartments = this.map.buildings.filter((b) => b.kind === 'APARTMENT');
-    const dest = destBuildingId ? apartments.find((b) => b.id === destBuildingId) : this.rng.pick(apartments);
+    const want = picked?.buildingId ?? destBuildingId;
+    const dest = want ? apartments.find((b) => b.id === want) : this.rng.pick(apartments);
     if (!dest) return { ok: false, reason: `없는 아파트 동: ${destBuildingId}` };
     const station = this.map.stations.find((s) => s.servesBuildingIds.includes(dest.id));
     if (!station) return { ok: false, reason: `${dest.id} 를 담당하는 스테이션이 없습니다` };
@@ -2055,15 +2058,18 @@ export class LocalSimEngine implements SimEngine {
       droneId: null,
       t: { created: this.time },
     };
-    // 발코니 도크가 있는 가구인지 (보급률만큼). 추첨은 항상 같은 횟수로 해서 보급률을 바꿔도 다른 주문은 그대로
-    const draw = this.bRng.next();
-    const dock = pickBalcony(this.map, this.config, dest, this.bRng);
-    if (dock && draw < this.balconyShare!) {
+    // 주문한 집: 지정하지 않았으면 그 동의 아무 집. 그 집에 도크가 달려 있으면(보급률) 발코니로 바로
+    const list = householdsOf(this.map, this.config, dest.id);
+    const hh = picked ?? list[this.bRng.int(list.length)];
+    const docked = !!hh && hasDock(hh, this.balconyShare!);
+    if (hh) order.household = { id: hh.id, floor: hh.floor, unit: hh.unit, label: hh.label, hasDock: docked };
+    const dock = docked ? hh!.dock : null;
+    if (dock) {
       order.dropoff = 'BALCONY';
       order.balcony = dock;
       const tid = `bal:${id}`;
       this.balconyTargets.set(tid, dock);
-      this.stations.set(tid, { id: tid, name: `${dest.name ?? dest.id} ${dock.floor}층 발코니`, position: dock.approach, pads: 1, couriers: 0, servesBuildingIds: [] });
+      this.stations.set(tid, { id: tid, name: `${hh!.label} 발코니`, position: dock.approach, pads: 1, couriers: 0, servesBuildingIds: [] });
       this.pads.set(tid, [dock.approach]);
     } else order.dropoff = 'STATION';
     this.orders.push(order);
@@ -2240,7 +2246,11 @@ export class LocalSimEngine implements SimEngine {
         const floors = b ? floorsOf(this.config, b) : 1;
         // 묶음에서 가장 높은 층까지 올라간다
         let top = 1;
-        for (let i = 0; i < batch.orderIds.length; i++) top = Math.max(top, 1 + Math.floor(this.lmRng.next() * floors));
+        // 주문한 집의 층까지 (집 정보가 없는 주문은 아무 층)
+        for (const oid of batch.orderIds) {
+          const r = 1 + Math.floor(this.lmRng.next() * floors);
+          top = Math.max(top, this.ordersById.get(oid)!.household?.floor ?? r);
+        }
         c.orderIds = batch.orderIds;
         c.buildingId = batch.buildingId;
         c.floor = top;
@@ -2998,7 +3008,8 @@ export class LocalSimEngine implements SimEngine {
     d.orderId = orderId;
     d.ferryTo = ferry ? stationId : null;
     const bal = this.balconyTargets.get(stationId);
-    d.dropoffLabel = bal ? `${this.map.buildings.find((b) => b.id === bal.buildingId)?.name ?? bal.buildingId} ${bal.floor}층` : null;
+    const hl = orderId ? this.ordersById.get(orderId)?.household?.label : undefined;
+    d.dropoffLabel = bal ? (hl ?? `${this.map.buildings.find((b) => b.id === bal.buildingId)?.name ?? bal.buildingId} ${bal.floor}층`) : null;
     // 화물은 적재를 시작할 때 싣는다
     d.payloadKg = 0;
     d.cruiseAltM = c.outAlt;

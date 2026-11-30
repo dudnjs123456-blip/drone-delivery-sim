@@ -14,7 +14,8 @@ import type { Drone, FleetMode, FlightPhase, MapData, Order, WindState } from '.
 export type SimCommand =
   /** 시험 비행: 도크에서 스테이션까지 갔다가 복귀 (M2). droneId 가 없으면 대기 중인 첫 드론 */
   | { type: 'FLY_MISSION'; fromDockId: string; toStationId: string; droneId?: string; payloadKg?: number }
-  | { type: 'CREATE_ORDER'; storeId?: string; destBuildingId?: string }
+  /** householdId 를 주면 그 집으로 (도크가 있으면 발코니, 없으면 스테이션 + 배송원이 그 층까지) */
+  | { type: 'CREATE_ORDER'; storeId?: string; destBuildingId?: string; householdId?: string }
   | { type: 'SET_PEAK_MODE'; ordersPerMin: number | null }
   /** 날씨 바꾸기 (rampSec 동안 서서히) */
   | { type: 'SET_WEATHER'; weather: Partial<WeatherState>; rampSec?: number }

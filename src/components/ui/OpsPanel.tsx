@@ -14,6 +14,7 @@ import { DroneCard } from './DronePanel';
 import { DashboardPanel } from './DashboardPanel';
 import { startDirector } from './DeliveryDirector';
 import { FleetSection } from './FleetSection';
+import { HouseOrderPanel } from './HouseOrderPanel';
 import { HazardPanel } from './HazardPanel';
 import { WeatherPanel } from './WeatherPanel';
 
@@ -410,6 +411,7 @@ export function OpsPanel() {
         {tab === 'ops' ? (
           <>
             <FleetSection />
+            <HouseOrderPanel />
             <OrdersSection />
             <StoresSection />
             <TrafficSection />

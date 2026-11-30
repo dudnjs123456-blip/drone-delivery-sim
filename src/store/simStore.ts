@@ -204,6 +204,8 @@ interface SimUiState {
   reset: () => void;
   flyMission: () => void;
   createOrder: () => void;
+  /** 그 집에서 주문 (가게를 안 주면 아무 가게). 만든 주문 id */
+  orderFromHousehold: (householdId: string, storeId?: string) => string | null;
   setPeak: (perMin: number | null) => void;
   setReservations: (enabled: boolean) => void;
   injectHazard: (spec: HazardSpec, atSec?: number) => { ok: boolean; text: string };
@@ -459,6 +461,12 @@ export const useSimStore = create<SimUiState>((set, get) => ({
     const r = engine.dispatch({ type: 'CREATE_ORDER' });
     set({ message: r.ok ? { text: `주문 ${r.orderId} 접수`, ok: true } : { text: r.reason, ok: false } });
     get().publish();
+  },
+  orderFromHousehold: (householdId, storeId) => {
+    const r = engine.dispatch({ type: 'CREATE_ORDER', householdId, storeId });
+    set({ message: r.ok ? { text: `주문 ${r.orderId} 접수`, ok: true } : { text: r.reason, ok: false } });
+    get().publish();
+    return r.ok ? (r.orderId ?? null) : null;
   },
   setPeak: (perMin) => {
     engine.dispatch({ type: 'SET_PEAK_MODE', ordersPerMin: perMin });

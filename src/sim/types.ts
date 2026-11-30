@@ -265,6 +265,8 @@ export interface Order {
   dropoff?: DropoffKind;
   /** 발코니 도크 배송이면 도크 */
   balcony?: BalconyDock;
+  /** 주문한 집 */
+  household?: { id: string; floor: number; unit: number; label: string; hasDock: boolean };
   /** 각 시점의 시뮬레이션 시각(s). 구간 시간은 이 값들의 차이로 계산한다 */
   t: {
     created: number;

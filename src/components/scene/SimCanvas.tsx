@@ -13,6 +13,7 @@ import { HazardsLayer } from './HazardsLayer';
 import { ReactionMarkers } from './ReactionMarkers';
 import { LastMileActivity } from './LastMile';
 import { BalconyDocks } from './BalconyDocks';
+import { HouseMarkers } from './HouseMarkers';
 import { StoreActivity } from './StoreActivity';
 import { Drones } from './Drones';
 import { Docks, NoFlyZones, Stations, Stores } from './Facilities';
@@ -93,6 +94,7 @@ export default function SimCanvas() {
       <StoreActivity />
       <LastMileActivity />
       <BalconyDocks />
+      <HouseMarkers />
       <ReactionMarkers />
 
       <LabelProjector />

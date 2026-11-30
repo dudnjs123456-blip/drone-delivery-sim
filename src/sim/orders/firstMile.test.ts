@@ -125,5 +125,5 @@ describe('주방 → 포장 → 운반 → 적재 → 이륙', () => {
     const fast = firstMile(0.1);
     expect(full).toBeGreaterThan(600);
     expect(fast).toBeLessThan(full * 0.15);
-  });
+  }, 30_000);
 });

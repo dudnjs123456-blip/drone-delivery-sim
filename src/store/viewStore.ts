@@ -28,6 +28,9 @@ interface ViewState {
   followRunnerId: string | null;
   /** 카메라가 따라갈 단지 배송원 id */
   followCourierId: string | null;
+  /** "집에서 주문"에서 고른 집 (3D 에 표시) */
+  pickedHousehold: string | null;
+  setPickedHousehold: (id: string | null) => void;
   /** 배송 따라보기: 주문 하나를 단계별 시점으로 따라간다 */
   director: { orderId: string; auto: boolean; stage: string | null } | null;
   setDirector: (d: { orderId: string; auto: boolean; stage: string | null } | null) => void;
@@ -79,6 +82,8 @@ export const useViewStore = create<ViewState>((set) => ({
   followCourierId: null,
   director: null,
   setDirector: (director) => set({ director }),
+  pickedHousehold: null,
+  setPickedHousehold: (pickedHousehold) => set({ pickedHousehold }),
   selectedDroneId: null,
   fpvDroneId: null,
   pickMode: null,

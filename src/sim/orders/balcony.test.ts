@@ -7,7 +7,11 @@ import type { OrderStatus } from '../types';
 import { pointInPolygon } from '../util/geometry';
 import { Rng } from '../util/rng';
 import { balconyZ, pickBalcony } from './balcony';
+import { householdsOf } from './households';
 import { floorsOf } from './lastMile';
+
+/** 도크를 달 수 있는 집 (층이 높은 순) */
+const dockable = (bid: string) => householdsOf(defaultMap, defaultConfig, bid).filter((h) => h.dock).sort((a, b) => b.floor - a.floor);
 
 const DT = defaultConfig.time.fixedDtSec;
 const bc = defaultConfig.lastMile.balcony;
@@ -56,7 +60,7 @@ describe('발코니 도크 위치', () => {
 describe('발코니 직배송', () => {
   it('보급률 100%: 스테이션을 거치지 않고 도크 앞에서 투입하고, 물러나며 배송 완료', () => {
     const e = engine(1);
-    e.dispatch({ type: 'CREATE_ORDER', storeId: 'store-cafe', destBuildingId: 'apt-107' });
+    e.dispatch({ type: 'CREATE_ORDER', storeId: 'store-cafe', householdId: dockable('apt-107')[10].id });
     const o = e.getSnapshot().orders[0];
     expect(o.dropoff).toBe('BALCONY');
     const seen: OrderStatus[] = [o.status];
@@ -82,7 +86,7 @@ describe('발코니 직배송', () => {
 
   it('고층(105m 동 꼭대기 층 근처)도 순항 고도를 높여 배송한다', () => {
     const e = engine(1, 3);
-    for (let i = 0; i < 6; i++) e.dispatch({ type: 'CREATE_ORDER', storeId: 'store-chicken', destBuildingId: 'apt-113' });
+    for (const h of dockable('apt-113').slice(0, 6)) e.dispatch({ type: 'CREATE_ORDER', storeId: 'store-chicken', householdId: h.id });
     const os = e.getSnapshot().orders;
     run(e, 1500, () => os.every((o) => o.status === 'DELIVERED'));
     expect(os.every((o) => o.status === 'DELIVERED' && o.dropoff === 'BALCONY')).toBe(true);
@@ -102,7 +106,7 @@ describe('발코니 직배송', () => {
 
   it('같은 벽면은 한 번에 한 대만 쓰고, 몰려도 이격을 지킨다', () => {
     const e = engine(1, 2);
-    for (let i = 0; i < 10; i++) e.dispatch({ type: 'CREATE_ORDER', destBuildingId: 'apt-106' });
+    for (const h of dockable('apt-106').slice(0, 10)) e.dispatch({ type: 'CREATE_ORDER', householdId: h.id });
     const os = e.getSnapshot().orders;
     let overlap = 0;
     run(e, 1500, () => {
@@ -120,7 +124,7 @@ describe('발코니 직배송', () => {
   it('진입점 바람이 기준을 넘으면 스테이션 배송으로 돌린다', () => {
     const e = engine(1);
     e.dispatch({ type: 'SET_WEATHER', weather: { windFromDeg: 270, windMeanMs: 8, gustiness: 0.5 }, rampSec: 0 });
-    e.dispatch({ type: 'CREATE_ORDER', storeId: 'store-cafe', destBuildingId: 'apt-103' });
+    e.dispatch({ type: 'CREATE_ORDER', storeId: 'store-cafe', householdId: dockable('apt-103')[0].id });
     const o = e.getSnapshot().orders[0];
     run(e, 5);
     expect(o.dropoff).toBe('STATION');

@@ -194,7 +194,8 @@ export function DeliveryDirector() {
   const o = now.order;
   const curIdx = STAGES.findIndex((s) => s.key === now.stage);
   const shown = director.auto ? now.stage : ((director.stage as StageKey | null) ?? now.stage);
-  const dest = o.dropoff === 'BALCONY' && o.balcony ? `${name(defaultMap.buildings, o.destBuildingId)} ${o.balcony.floor}층 발코니` : `${name(defaultMap.buildings, o.destBuildingId)} (${name(defaultMap.stations, o.stationId)})`;
+  const who = o.household?.label ?? name(defaultMap.buildings, o.destBuildingId);
+  const dest = o.dropoff === 'BALCONY' ? `${who} 발코니 도크` : `${who} (${name(defaultMap.stations, o.stationId)} → 배송원)`;
   const next = () => {
     const orders = engine.getSnapshot().orders;
     const cand = orders.filter((x) => x.mode === 'DRONE' && x.status !== 'DELIVERED' && x.status !== 'FAILED' && x.id !== o.id);
