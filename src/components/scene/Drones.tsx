@@ -35,12 +35,15 @@ interface PartSpec {
   spin?: boolean;
   /** 비행 단계 색 (instanceColor) */
   phaseColored?: boolean;
+  /** 깜빡이는 섬광등 */
+  strobe?: boolean;
 }
 
 const T = (x: number, y: number, z: number) => new THREE.Matrix4().makeTranslation(x, y, z);
 
 function makeParts(): PartSpec[] {
   const std = (color: string) => new THREE.MeshStandardMaterial({ color });
+  const glow = (color: string) => new THREE.MeshStandardMaterial({ color, emissive: color, emissiveIntensity: 2.5, toneMapped: false });
   return [
     { key: 'body', geometry: new THREE.BoxGeometry(0.45, 0.18, 0.6), material: std('#1e293b'), locals: [T(0, 0.15, 0)], castShadow: true },
     { key: 'nose', geometry: new THREE.BoxGeometry(0.2, 0.06, 0.06), material: std('#f8fafc'), locals: [T(0, 0.2, -0.32)] },
@@ -74,6 +77,10 @@ function makeParts(): PartSpec[] {
       locals: [T(0, 0.27, 0)],
       phaseColored: true,
     },
+    // 항공 위치등: 왼쪽 빨강, 오른쪽 초록 (앞 = -Z), 꼬리 쪽 흰 섬광등은 1초에 한 번 깜빡
+    { key: 'navRed', geometry: new THREE.SphereGeometry(0.045, 8, 8), material: glow('#ff2a2a'), locals: [T(-0.62, 0.17, -0.2)] },
+    { key: 'navGreen', geometry: new THREE.SphereGeometry(0.045, 8, 8), material: glow('#2aff6a'), locals: [T(0.62, 0.17, -0.2)] },
+    { key: 'strobe', geometry: new THREE.SphereGeometry(0.05, 8, 8), material: glow('#ffffff'), locals: [T(0, 0.26, 0.3)], strobe: true },
   ];
 }
 
@@ -106,8 +113,9 @@ export function Drones() {
     [parts],
   );
 
-  useFrame((_, delta) => {
+  useFrame(({ clock }, delta) => {
     const tmp = frame.current;
+    const now = clock.elapsedTime;
     const spin = tmp.spin;
     const drones = engine.getSnapshot().drones;
     const n = Math.min(drones.length, count);
@@ -136,6 +144,8 @@ export function Drones() {
           tmp.m.multiplyMatrices(tmp.w, part.locals[j]);
           if (part.key === 'cargo' && d.payloadKg <= 0) tmp.m.makeScale(0, 0, 0);
           if (part.spin) tmp.m.multiply(tmp.s.makeRotationY(spin[i] + j));
+          // 섬광등: 드론마다 박자를 조금씩 어긋나게, 1초에 0.08초 켜짐 (지상에서는 끔)
+          if (part.strobe && (!airborne || (now + i * 0.37) % 1 > 0.08)) tmp.m.makeScale(0, 0, 0);
           mesh.setMatrixAt(i * part.locals.length + j, tmp.m);
         }
         if (part.phaseColored) mesh.setColorAt(i, tmp.c.set(phaseColor[d.phase]));

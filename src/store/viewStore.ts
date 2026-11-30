@@ -28,6 +28,12 @@ interface ViewState {
   followRunnerId: string | null;
   /** 카메라가 따라갈 단지 배송원 id */
   followCourierId: string | null;
+  /** 화면 시각: 시뮬레이션 0초 때 시각(시, 0~24)과 시뮬레이션 시간만큼 흐르는지 */
+  clock: { startHour: number; flowing: boolean };
+  setClock: (c: Partial<{ startHour: number; flowing: boolean }>) => void;
+  /** 그래픽 품질 (그림자·나무·효과) */
+  quality: 'high' | 'medium' | 'low';
+  setQuality: (q: 'high' | 'medium' | 'low') => void;
   /** "집에서 주문"에서 고른 집 (3D 에 표시) */
   pickedHousehold: string | null;
   setPickedHousehold: (id: string | null) => void;
@@ -82,6 +88,10 @@ export const useViewStore = create<ViewState>((set) => ({
   followCourierId: null,
   director: null,
   setDirector: (director) => set({ director }),
+  clock: { startHour: 13, flowing: true },
+  setClock: (c) => set((s) => ({ clock: { ...s.clock, ...c } })),
+  quality: 'high',
+  setQuality: (quality) => set({ quality }),
   pickedHousehold: null,
   setPickedHousehold: (pickedHousehold) => set({ pickedHousehold }),
   selectedDroneId: null,

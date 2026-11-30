@@ -8,7 +8,6 @@ import { defaultMap } from '@/sim/map/defaultMap';
 import { meanWindAt } from '@/sim/wind/weather';
 import { engine, runner, useSimStore } from '@/store/simStore';
 import { useViewStore } from '@/store/viewStore';
-import { palette } from './palette';
 
 const cfg = defaultConfig;
 const B = defaultMap.bounds;
@@ -226,27 +225,12 @@ function Rain() {
   );
 }
 
-/** 시정에 따라 안개 거리를 바꾼다 */
-function WeatherFog() {
-  const vis = useSimStore((s) => s.weather.state.visibilityM);
-  const rain = useSimStore((s) => s.weather.state.rainMmH);
-  const far = Math.min(3000, Math.max(200, vis * 1.3));
-  const color = rain > 0 || vis < 2000 ? '#b6c2cc' : palette.sky;
-  return (
-    <>
-      <color attach="background" args={[color]} />
-      <fog attach="fog" args={[color, far * 0.25, far]} />
-    </>
-  );
-}
-
 export function WindLayer() {
   const show = useViewStore((s) => s.showWind);
   const alt = useViewStore((s) => s.windAlt);
   const windy = useSimStore((s) => s.weather.mean10 > 0.05);
   return (
     <>
-      <WeatherFog />
       <Rain />
       {show && windy && (
         <>

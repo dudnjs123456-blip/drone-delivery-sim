@@ -3,6 +3,7 @@
 import { useSimStore } from '@/store/simStore';
 import { type ViewMode, useViewStore } from '@/store/viewStore';
 import { isAirborne } from '../phase';
+import { TimeControl } from './TimeControl';
 
 const modes: { mode: Exclude<ViewMode, 'FPV'>; label: string }[] = [
   { mode: '3D', label: '3D 시점' },
@@ -97,6 +98,7 @@ export function ViewControls() {
           ))}
         </select>
       )}
+      <TimeControl />
     </div>
   );
 }

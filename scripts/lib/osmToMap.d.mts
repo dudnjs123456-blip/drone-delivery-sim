@@ -16,6 +16,9 @@ export interface OsmReport {
   stores: { id: string; name: string; walkToDockSec: number; thru: string | null }[];
   stations: { id: string; x: number; y: number; serves: number }[];
   noFlyZones: number;
+  roads: number;
+  areas: number;
+  trees: number;
   warnings: string[];
 }
 export function osmToMap(osm: { elements: unknown[] }, opt: { lat: number; lon: number; halfSizeM: number; name?: string }): { map: unknown; report: OsmReport };

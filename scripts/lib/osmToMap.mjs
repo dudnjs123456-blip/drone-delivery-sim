@@ -82,6 +82,12 @@ export function overpassQuery(lat, lon, half) {
   nwr["power"="substation"](${bb});
   nwr["landuse"="military"](${bb});
   nwr["aeroway"="helipad"](${bb});
+  way["highway"](${bb});
+  nwr["natural"="water"](${bb});
+  nwr["leisure"~"^(park|garden|playground|pitch)$"](${bb});
+  nwr["landuse"~"^(grass|park|recreation_ground|forest)$"](${bb});
+  way["amenity"="parking"](${bb});
+  node["natural"="tree"](${bb});
 );
 out geom;`;
 }
@@ -547,6 +553,9 @@ export function osmToMap(osm, opt) {
     { id: 'station-s', name: '남측 스테이션', position: { ...stations[1], z: 0 }, pads: 3, couriers: 2, servesBuildingIds: serves[1] },
   ];
 
+  // 화면 장식: 도로·물·공원·주차장·나무 (시뮬레이션에는 쓰지 않는다)
+  const decor = osmDecor(elements, ring, inBounds);
+
   const map = {
     version: 1,
     name: opt.name ?? `OSM ${lat.toFixed(4)}, ${lon.toFixed(4)}`,
@@ -558,6 +567,9 @@ export function osmToMap(osm, opt) {
     docks,
     stations: stationList,
     noFlyZones,
+    roads: decor.roads,
+    areas: decor.areas,
+    trees: decor.trees,
   };
   const report = {
     buildings: buildings.length,
@@ -571,9 +583,91 @@ export function osmToMap(osm, opt) {
     stores: stores.map((s) => ({ id: s.id, name: s.name, walkToDockSec: s.walkToDockSec, thru: s.thruDockId ?? null })),
     stations: stationList.map((s) => ({ id: s.id, x: s.position.x, y: s.position.y, serves: s.servesBuildingIds.length })),
     noFlyZones: noFlyZones.length,
+    roads: decor.roads.length,
+    areas: decor.areas.length,
+    trees: decor.trees.length,
     warnings,
   };
   return { map, report };
+}
+
+const ROAD = {
+  motorway: ['major', 20], trunk: ['major', 18], primary: ['major', 16], secondary: ['major', 13], tertiary: ['major', 11],
+  motorway_link: ['major', 9], trunk_link: ['major', 9], primary_link: ['major', 9], secondary_link: ['major', 8], tertiary_link: ['major', 8],
+  residential: ['minor', 7], unclassified: ['minor', 7], living_street: ['minor', 6], road: ['minor', 7],
+  service: ['service', 5],
+  footway: ['path', 2.5], pedestrian: ['path', 4], path: ['path', 2], cycleway: ['path', 2.5], steps: ['path', 2],
+};
+
+/** 열린 선 조각들을 끝점끼리 이어 닫힌 고리로 (multipolygon outer 가 여러 way 로 나뉜 경우) */
+function joinRings(parts) {
+  const key = (p) => `${p[0].toFixed(2)},${p[1].toFixed(2)}`;
+  const rest = parts.map((p) => p.slice());
+  const rings = [];
+  while (rest.length) {
+    let cur = rest.shift();
+    let grew = true;
+    while (key(cur[0]) !== key(cur[cur.length - 1]) && grew) {
+      grew = false;
+      for (let i = 0; i < rest.length; i++) {
+        const q = rest[i];
+        const end = key(cur[cur.length - 1]);
+        if (key(q[0]) === end) cur = cur.concat(q.slice(1));
+        else if (key(q[q.length - 1]) === end) cur = cur.concat(q.slice(0, -1).reverse());
+        else continue;
+        rest.splice(i, 1);
+        grew = true;
+        break;
+      }
+    }
+    if (cur.length >= 4 && key(cur[0]) === key(cur[cur.length - 1])) rings.push(cur);
+  }
+  return rings;
+}
+
+function osmDecor(elements, ring, inBounds) {
+  const roads = [];
+  const areas = [];
+  const trees = [];
+  const pt = (p) => [r1(p[0]), r1(p[1])];
+  const polysOf = (e) => {
+    if (e.type === 'way' && e.geometry?.length >= 4) return [ring(e.geometry)];
+    if (e.type === 'relation') return joinRings((e.members ?? []).filter((m) => m.role === 'outer' && m.geometry?.length).map((m) => ring(m.geometry)));
+    return [];
+  };
+  for (const e of elements) {
+    const t = e.tags ?? {};
+    if (t.building) continue;
+    if (e.type === 'way' && t.highway && ROAD[t.highway] && e.geometry?.length >= 2) {
+      const pts = ring(e.geometry);
+      if (!pts.some(([x, y]) => inBounds(x, y, -60))) continue;
+      const simple = pts.length > 2 ? simplifyOpen(pts, 1) : pts;
+      const [kind, w] = ROAD[t.highway];
+      const lanes = num(t.lanes);
+      roads.push({ kind, widthM: lanes && kind !== 'path' ? Math.max(w * 0.6, lanes * 3.3) : w, points: simple.map(pt) });
+      continue;
+    }
+    if (e.type === 'node' && t.natural === 'tree') {
+      const [x, y] = ring([e])[0];
+      if (inBounds(x, y)) trees.push(pt([x, y]));
+      continue;
+    }
+    const kind =
+      t.natural === 'water' ? 'water' : t.amenity === 'parking' ? 'parking' : t.leisure || ['grass', 'park', 'recreation_ground', 'forest'].includes(t.landuse) ? 'park' : null;
+    if (!kind) continue;
+    for (const poly of polysOf(e)) {
+      if (!poly.some(([x, y]) => inBounds(x, y, -100))) continue;
+      const simple = simplifyRing(poly, 1.5);
+      if (simple.length >= 3 && Math.abs(polygonArea(simple)) > 30) areas.push({ kind, polygon: simple.map(pt) });
+    }
+  }
+  // 큰 것부터 (작은 면이 위에 그려지도록 순서는 화면이 정한다)
+  areas.sort((a, b) => Math.abs(polygonArea(b.polygon)) - Math.abs(polygonArea(a.polygon)));
+  return { roads: roads.slice(0, 3000), areas: areas.slice(0, 1500), trees: trees.slice(0, 4000) };
+}
+
+function simplifyOpen(pts, eps) {
+  return dp(pts, eps);
 }
 
 function nearestOnRing(x, y, poly) {

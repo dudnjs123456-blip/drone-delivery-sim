@@ -134,6 +134,7 @@ async function main() {
   console.log(`건물 ${report.buildings}동 (아파트 ${report.apartments}, 그 밖 ${report.commercial}) · 높이 추정 ${report.heightEstimated}동 (${pct(report.heightEstimated)})`);
   console.log(`  제외: 지하 ${report.skipped.underground}, 20m² 미만 ${report.skipped.small}, 범위 밖 ${report.skipped.outside}, 열린 선 ${report.skipped.open}`);
   console.log(`음식점 ${report.food}곳 · 도크 후보 ${report.dockCandidates}곳 · 비행금지구역 ${report.noFlyZones}곳`);
+  console.log(`화면 장식: 도로 ${report.roads}개 · 물·공원·주차장 ${report.areas}곳 · 나무 ${report.trees}그루`);
   for (const d of report.docks) console.log(`  ${d.id}: ${d.buildingId}${d.name ? ` (${d.name})` : ''} 옥상 ${d.z}m, (${d.x}, ${d.y}), 패드 ${d.pads}`);
   for (const s of report.stores) console.log(`  ${s.id}: ${s.name}, 도크까지 ${s.walkToDockSec}s${s.thru ? `, 드론 스루 ${s.thru}` : ', 드론 스루 없음'}`);
   for (const s of report.stations) console.log(`  ${s.id}: (${s.x}, ${s.y}), 담당 아파트 ${s.serves}동`);

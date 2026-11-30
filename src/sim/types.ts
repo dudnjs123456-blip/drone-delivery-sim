@@ -18,6 +18,10 @@ export interface MapData {
   name?: string;
   /** 실제 지도 출처 표시 (예: © OpenStreetMap contributors (ODbL)) */
   attribution?: string;
+  /** 화면 장식(시뮬레이션에는 쓰지 않음): 도로·물·공원·나무. 없으면 화면이 건물 배치에서 만들어 그린다 */
+  roads?: MapRoad[];
+  areas?: MapArea[];
+  trees?: Vec2Tuple[];
   /** ENU 원점의 위경도. 브이월드 등 실제 데이터로 교체할 때 변환 기준점 */
   origin: { lat: number; lon: number };
   bounds: { minX: number; minY: number; maxX: number; maxY: number };
@@ -29,6 +33,19 @@ export interface MapData {
 }
 
 export type BuildingKind = 'APARTMENT' | 'COMMERCIAL';
+
+/** 도로 (중심선, 폭) — 화면 장식 */
+export interface MapRoad {
+  kind: 'major' | 'minor' | 'service' | 'path';
+  widthM: number;
+  points: Vec2Tuple[];
+}
+
+/** 땅 덮개 — 화면 장식 */
+export interface MapArea {
+  kind: 'water' | 'park' | 'parking' | 'plaza';
+  polygon: Vec2Tuple[];
+}
 
 export interface Building {
   id: string;
