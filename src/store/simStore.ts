@@ -18,6 +18,7 @@ import { SCENARIOS, type ScenarioRun, scenarioResult } from './scenarios';
 import { type DashboardStats, type SegmentKey, computeDashboard } from './orderStats';
 import type { DroneRole, DroneWeatherEffect, FleetMode, FlightPhase, Order, OrderStatus, RouteInfo, Vec3 } from '@/sim/types';
 import type { WeatherSnapshot, WeatherState } from '@/sim/wind/weather';
+import type { Incident } from '@/sim/safety/incidents';
 
 export const engine: SimEngine = new LocalSimEngine();
 engine.load(defaultMap, defaultConfig, 1);
@@ -189,6 +190,8 @@ interface SimUiState {
   balcony: { share: number; fallbacks: number };
   /** 화면에 그릴 발코니 도크 (진행 중이거나 최근 2분 안에 완료) */
   balconies: BalconyView[];
+  /** 사고·위반 기록 (원인 분류 포함) */
+  incidents: readonly Incident[];
   scenario: ScenarioRun | null;
   toasts: Toast[];
   weather: WeatherSnapshot;
@@ -363,6 +366,8 @@ function nextBalconies(prev: BalconyView[], orders: readonly Order[], time: numb
   return out.length === prev.length && out.every((v, i) => v.orderId === prev[i].orderId && v.done === prev[i].done) ? prev : out;
 }
 
+const incidentKey = (l: readonly Incident[]) => `${l.length}|${l.at(-1)?.id}|${l.at(-1)?.distM?.toFixed(1)}|${l.at(-1)?.endT}`;
+
 function summarizeOrders(orders: readonly Order[], dashboard: DashboardStats, dockOf: (storeId: string) => string = (id) => defaultMap.stores.find((st) => st.id === id)?.dockId ?? ''): OrderSummary {
   const byStatus: Partial<Record<OrderStatus, number>> = {};
   const shelfByDock: Record<string, number> = {};
@@ -419,6 +424,7 @@ export const useSimStore = create<SimUiState>((set, get) => ({
   fleet: { ...engine.getSnapshot().fleet },
   balcony: { ...engine.getSnapshot().balcony },
   balconies: [],
+  incidents: [],
   scenario: null,
   toasts: [],
   weather: engine.getSnapshot().weather,
@@ -585,6 +591,8 @@ export const useSimStore = create<SimUiState>((set, get) => ({
       fleetMode: snap.fleetMode,
       balcony: s.balcony.share === snap.balcony.share && s.balcony.fallbacks === snap.balcony.fallbacks ? s.balcony : { ...snap.balcony },
       balconies: nextBalconies(s.balconies, snap.orders, snap.time),
+      // 새 기록이 생기거나 진행 중인 위반의 거리·끝 시각이 바뀌면 새 배열
+      incidents: incidentKey(s.incidents) === incidentKey(snap.incidents) ? s.incidents : snap.incidents.map((i) => ({ ...i })),
       fleet: s.fleet.loansStarted === snap.fleet.loansStarted && s.fleet.loansDone === snap.fleet.loansDone && s.fleet.returnsDone === snap.fleet.returnsDone && s.fleet.sharedOrders === snap.fleet.sharedOrders ? s.fleet : { ...snap.fleet },
       toasts: nextToasts(s.toasts, s.hazardLog, snap.hazardLog),
       weather: { ...snap.weather, forecasts: [...snap.weather.forecasts] },

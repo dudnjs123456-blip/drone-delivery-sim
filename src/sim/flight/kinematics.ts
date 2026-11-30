@@ -151,7 +151,10 @@ export function stepAlongPath(
     stepWithWind(state, dir.x * speed, dir.y * speed, dir.z * speed, wind!, lim, dt);
     // 착지: 마지막 지점으로 내려갈 때는 그 높이(패드·옥상) 아래로 내려가지 않는다
     // (돌풍에 옆으로 밀려 패드 높이 아래로 살짝 내려간 경우도 막는다. 상승 시작처럼 한참 아래인 경우는 아니다)
-    if (isLast && p.z < target.z && (dir.z < 0 || (Math.hypot(tx, ty) < LANDING_FLOOR_RADIUS_M && target.z - p.z < LANDING_DIP_M))) {
+    // 착륙 구간(앞 지점이 더 높다)이면 착륙 지점 근처에서 그 높이 아래로 가지 않는다 — 옥상 밖으로 밀렸다 돌아와도 옥상 속으로 들어가지 않게.
+    // 상승 구간(앞 지점이 더 낮다)에는 쓰지 않는다 (아래에서 올라가는 중이므로)
+    const landingLeg = n >= 2 && waypoints[n - 2].z > target.z + 1;
+    if (isLast && p.z < target.z && (dir.z < 0 || (landingLeg && Math.hypot(tx, ty) < LANDING_FLOOR_RADIUS_M) || (Math.hypot(tx, ty) < LANDING_FLOOR_RADIUS_M && target.z - p.z < LANDING_DIP_M))) {
       p.z = target.z;
       v.z = 0;
       if (state.air) state.air.z = 0;

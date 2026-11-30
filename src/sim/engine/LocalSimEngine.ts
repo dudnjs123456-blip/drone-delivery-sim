@@ -49,6 +49,14 @@ import { type PlanResult, PathPlanner } from '../pathfinding/planner';
 import { type MissionPrediction, predictMission, predictRemaining } from '../traffic/predict';
 import { ReservationTable } from '../traffic/reservationTable';
 import { findSeparationViolations } from '../traffic/separation';
+import {
+  type DroneContext,
+  type Incident,
+  classifyBuildingCrash,
+  classifyHazardCrash,
+  classifySeparation,
+} from '../safety/incidents';
+import { pointInPolygon } from '../util/geometry';
 import type { BalconyDock, Dock, Drone, DroneRole, FleetMode, FlightPhase, MapData, Order, RouteInfo, Station, Vec3, WindState } from '../types';
 import { Rng } from '../util/rng';
 import {
@@ -91,6 +99,12 @@ const TAXI_SEC = 6;
  * 시드 5개 × 풍속 2·4·6m/s 에서 0.3 이 위반 0, 처리량 유지
  */
 const BRAKE_FACTOR = 0.3;
+/** 이 배터리 아래면 근접 회피에서 양보하지 않는다 */
+const LOW_BATTERY_PRIORITY = 0.3;
+/** 비행 중 이 배터리 아래면 가장 가까운 곳에 비상착륙한다 */
+const LOW_BATTERY_LAND = 0.09;
+/** 대기 뒤 경로에서 이만큼 벗어나 있으면 경로로 먼저 돌아간다 (m) */
+const REJOIN_M = 3;
 /** 양보 대기를 상대가 가까이 있다는 이유로 늘릴 수 있는 최대 시간 (s) */
 const MAX_TRAFFIC_HOLD_SEC = 30;
 /** 이륙한 패드를 놓아 주는 높이·거리 (m): 최소 이격 안에서는 다른 드론이 패드를 쓰지 못한다 */
@@ -106,6 +120,17 @@ const PRUNE_EVERY_SEC = 30;
 const INTRUDER_EXIT_MARGIN_M = 300;
 
 type HoldReason = 'INTRUDER' | 'OBSTACLE' | 'LINK' | 'STATION' | 'TRAFFIC';
+
+/** 추락 원인 분석에 쓰는 정보 */
+type CrashDetail =
+  | { kind: 'BUILDING'; buildingId: string }
+  | { kind: 'OBSTACLE' }
+  | { kind: 'INTRUDER' }
+  | { kind: 'BATTERY' }
+  | { kind: 'NO_SITE' }
+  | { kind: 'MIDAIR'; other: DroneRuntime; distM: number; skipIncident?: boolean };
+
+const INCIDENT_LIMIT = 300;
 
 interface Hold {
   point: Vec3;
@@ -147,6 +172,16 @@ interface Mission {
   /** 드론 스루 도크: 격납고 칸(적재 창구)에서 싣고, 출발 직전에만 패드로 올라간다 */
   bay: boolean;
   onPad: boolean;
+  /** 예약할 때 예측한 위치 (시간 칸마다). trackStartStep 이 null 이면 출발 스텝부터 */
+  track: Vec3[];
+  trackStartStep: number | null;
+  /** 예약한 출발 스텝 (실제 출발이 늦어진 정도를 잰다) */
+  plannedDepartStep: number;
+  /** 마지막으로 예약을 다시 잡은 이유와 스텝 (다른 드론과 겹치는지 확인하지 않는다) */
+  replan: { reason: string; step: number } | null;
+  /** 이번 비행에서 대기한 스텝 수, 예약 때 예측한 비행 스텝 수 (배터리 원인 분석) */
+  holdSteps: number;
+  predictedAirSteps: number;
   /** 이륙한 패드: 충분히 올라가기 전까지 잡고 있는다 (이륙 직후 양보 대기로 패드 위에 멈춰도 다른 드론이 못 들어오게) */
   liftPad: Vec3 | null;
   /** 패드가 비기를 기다리며 떠 있는 지점 */
@@ -277,6 +312,13 @@ export class LocalSimEngine implements SimEngine {
   /** 발코니 도크 추첨용 (다른 무작위 흐름에 영향을 주지 않게 따로) */
   private bRng = new Rng(1);
   private balconyFallbacks = 0;
+  /** 사고·위반 기록 */
+  private incidents: Incident[] = [];
+  private incidentSeq = 0;
+  /** 이어지는 이격 위반 쌍 → 기록 */
+  private pairIncident = new Map<string, Incident>();
+  /** 장애물을 처음 발견한 거리 (hazardId → m) */
+  private discoveredAt = new Map<string, number>();
 
   // 날씨·바람 (사용자가 정한 날씨는 초기화해도 유지한다)
   private weather: WeatherState | undefined;
@@ -347,6 +389,10 @@ export class LocalSimEngine implements SimEngine {
     this.balconyShare ??= config.lastMile.balcony.share;
     this.balconyTargets.clear();
     this.balconyFallbacks = 0;
+    this.incidents = [];
+    this.incidentSeq = 0;
+    this.pairIncident.clear();
+    this.discoveredAt.clear();
     this.orders = [];
     this.ordersById.clear();
     this.queue = [];
@@ -508,6 +554,7 @@ export class LocalSimEngine implements SimEngine {
       fleetMode: mode,
       fleet: this.fleetStats,
       balcony: { share: this.balconyShare, fallbacks: 0 },
+      incidents: this.incidents,
       weather: this.weatherSnapshot(),
     };
     this.updateZones(true);
@@ -533,6 +580,7 @@ export class LocalSimEngine implements SimEngine {
     s.firstMileScale = this.firstMileScale!;
     s.fleet = this.fleetStats;
     s.balcony = { share: this.balconyShare!, fallbacks: this.balconyFallbacks };
+    s.incidents = this.incidents;
     s.weather = this.weatherSnapshot();
     s.wind = this.wind;
     return s;
@@ -627,7 +675,7 @@ export class LocalSimEngine implements SimEngine {
     // 바람 속에서는 실제 위치가 예측에서 조금씩 벗어나므로, 비행 중 드론의 남은 예약을 주기적으로 갱신한다
     const every = Math.round(this.config.traffic.windRereserveSec / this.dt);
     if (this.weather!.windMeanMs > 0.5 && every > 0 && step % every === 0) {
-      for (const rt of this.runtimes) if (rt.mission && AIRBORNE.has(rt.drone.phase)) this.rereserve(rt);
+      for (const rt of this.runtimes) if (rt.mission && AIRBORNE.has(rt.drone.phase)) this.rereserve(rt, '바람 속 위치 보정');
     }
     if (step % Math.round(PRUNE_EVERY_SEC / this.dt) === 0) this.prune();
   }
@@ -656,12 +704,13 @@ export class LocalSimEngine implements SimEngine {
 
     if (m.hold) {
       // 양보 대기는 상대가 아직 가까이서 다가오고 있으면 1초씩 늘린다 (풀리자마자 다시 가속해 다가가지 않게)
-      if (step >= m.hold.untilStep && m.hold.reason === 'TRAFFIC' && step - m.hold.startStep < MAX_TRAFFIC_HOLD_SEC / this.dt && this.trafficStillNear(rt)) {
+      if (step >= m.hold.untilStep && m.hold.reason === 'TRAFFIC' && !m.emergencyPad && d.battery >= LOW_BATTERY_LAND && step - m.hold.startStep < MAX_TRAFFIC_HOLD_SEC / this.dt && this.trafficStillNear(rt)) {
         m.hold.untilStep = step + this.stepsPerSlot;
       }
       if (step >= m.hold.untilStep) {
         this.endHold(rt, m.hold.onEnd);
       } else {
+        m.holdSteps++;
         this.updateTurbulence(rt, dt);
         stepAlongPath(d, [m.hold.point, m.hold.point], 1, this.limits, dt, rt.windAt(d.position));
         this.afterMove(rt, dt);
@@ -855,7 +904,12 @@ export class LocalSimEngine implements SimEngine {
     if ((d.phase === 'CRUISE' || d.phase === 'RETURN') && Math.abs(d.velocity.z) < 0.5 && airH > 1) st.windDelaySec += dt * Math.max(0, (airH - hs) / airH);
     st.maxCrossTrackM = Math.max(st.maxCrossTrackM, xt);
 
-    if (d.battery <= 0) this.crash(rt, '배터리 방전');
+    if (d.battery <= 0) this.crash(rt, '배터리 방전', undefined, { kind: 'BATTERY' });
+    else if (d.battery < LOW_BATTERY_LAND && rt.mission && !rt.mission.emergencyPad && d.phase !== 'LANDED' && this.policies.BATTERY_DROP !== 'IGNORE') {
+      // 양보·대기·맞바람으로 예상보다 오래 날아 배터리가 바닥: 가장 가까운 곳에 바로 내린다
+      this.log('bad', `${d.id} 배터리 ${(d.battery * 100).toFixed(0)}% — 가장 가까운 곳에 비상착륙`, undefined, d.id);
+      this.emergencyLandNearest(rt, '배터리 부족');
+    }
   }
 
   /** 현재 따라가는 경로 구간에서 벗어난 수평 거리 */
@@ -1163,23 +1217,35 @@ export class LocalSimEngine implements SimEngine {
         else if (climbingUnder(air[j], air[i])) yielder = air[j];
         if (dwelling(yielder)) yielder = yielder === later ? earlier : later;
         if (dwelling(yielder)) continue;
+        // 배터리가 적은 쪽은 양보하지 않는다 (대기가 길어지면 방전된다)
+        const otherOf = (x: DroneRuntime) => (x === later ? earlier : later);
+        if (yielder.drone.battery < LOW_BATTERY_PRIORITY && otherOf(yielder).drone.battery >= LOW_BATTERY_PRIORITY && !dwelling(otherOf(yielder))) yielder = otherOf(yielder);
+        // 비상착륙 중이거나 배터리가 바닥이면 절대 멈추지 않는다: 상대가 양보한다 (둘 다면 둘 다 그대로)
+        const urgent = (x: DroneRuntime) => !!x.mission?.emergencyPad || x.drone.battery < LOW_BATTERY_LAND;
+        if (urgent(yielder)) {
+          if (urgent(otherOf(yielder)) || dwelling(otherOf(yielder))) continue;
+          yielder = otherOf(yielder);
+        }
         // 고른 쪽이 이미 멈춰 있으면, 움직이는 상대가 멈춰야 한다
         const otherRt = yielder === later ? earlier : later;
-        if (yielder.mission!.hold && !otherRt.mission!.hold && !dwelling(otherRt)) yielder = otherRt;
+        if (yielder.mission!.hold && !otherRt.mission!.hold && !dwelling(otherRt) && !urgent(otherRt)) yielder = otherRt;
         if (yielder.mission!.hold) {
           // 이미 멈춰 있는데도 가깝다 (둘 다 대기 중이거나 바람에 밀림): 양보 대기 중인 쪽이 상대에게서 비켜 선다
           const d = Math.sqrt(d2);
           if (d >= sepGoal) continue;
           const mover = yielder.mission!.hold.reason === 'TRAFFIC' ? yielder : (yielder === later ? earlier : later);
           const h = mover.mission!.hold;
-          if (!h || h.reason !== 'TRAFFIC') continue;
+          if (!h || h.reason !== 'TRAFFIC' || urgent(mover)) continue;
           const other = mover === air[i] ? b : a;
           const me = mover.drone;
           const ux = (me.position.x - other.position.x) / (d || 1);
           const uy = (me.position.y - other.position.y) / (d || 1);
           const uz = (me.position.z - other.position.z) / (d || 1);
           const push = sepGoal + 2 - d;
-          h.point = { x: me.position.x + ux * push, y: me.position.y + uy * push, z: Math.max(this.config.pathfinding.minAltitudeM, me.position.z + uz * push) };
+          const np = { x: me.position.x + ux * push, y: me.position.y + uy * push, z: Math.max(this.config.pathfinding.minAltitudeM, me.position.z + uz * push) };
+          // 비켜 선 자리가 건물 안전 여유 안이면 비키지 않는다 (건물 쪽으로 밀어 넣지 않게)
+          if (!this.clearOfBuildings(np)) continue;
+          h.point = np;
           h.untilStep = Math.max(h.untilStep, this.stepCount + Math.round(t.tacticalHoldSec / this.dt));
           continue;
         }
@@ -1193,16 +1259,36 @@ export class LocalSimEngine implements SimEngine {
     const pairs = findSeparationViolations(airborne, this.config.traffic.minSeparationM);
     if (pairs.length === 0 && this.activePairs.size === 0) return;
     const next = new Map<string, SimEvent>();
+    const collide: [DroneRuntime, DroneRuntime, number][] = [];
     for (const p of pairs) {
       const key = `${p.a}|${p.b}`;
       const ev: SimEvent = { type: 'SEPARATION_VIOLATION', droneIds: [p.a, p.b], distM: p.distM, t: this.time };
       next.set(key, ev);
+      const ra = this.byId.get(p.a)!;
+      const rb = this.byId.get(p.b)!;
       if (!this.activePairs.has(key)) {
         this.violationEvents++;
         this.emit(ev);
+        this.pairIncident.set(key, this.recordSeparation(ra, rb, p.distM));
+      } else {
+        const inc = this.pairIncident.get(key);
+        if (inc && p.distM < (inc.distM ?? Infinity)) inc.distM = p.distM;
       }
+      if (p.distM < this.config.hazards.collisionM) collide.push([ra, rb, p.distM]);
+    }
+    for (const key of this.activePairs.keys()) {
+      if (next.has(key)) continue;
+      const inc = this.pairIncident.get(key);
+      if (inc) inc.endT = this.time;
+      this.pairIncident.delete(key);
     }
     this.activePairs = next;
+    // 드론끼리 충돌 거리 안: 둘 다 추락
+    for (const [ra, rb, dist] of collide) {
+      if (isFailed(ra.drone) || isFailed(rb.drone)) continue;
+      this.crash(ra, `${rb.drone.id} 와 공중 충돌`, undefined, { kind: 'MIDAIR', other: rb, distM: dist });
+      this.crash(rb, `${ra.drone.id} 와 공중 충돌`, undefined, { kind: 'MIDAIR', other: ra, distM: dist, skipIncident: true });
+    }
     this.alerts = [...next.values()];
   }
 
@@ -1489,7 +1575,7 @@ export class LocalSimEngine implements SimEngine {
       // 기존 건물 (정상이라면 일어나지 않는다)
       for (const b of this.map.buildings) {
         if (p.z < b.heightM - 0.05 && distanceToPolygon(p.x, p.y, b.footprint) === 0) {
-          this.crash(rt, `${b.name ?? b.id} 충돌`);
+          this.crash(rt, `${b.name ?? b.id} 충돌`, undefined, { kind: 'BUILDING', buildingId: b.id });
           break;
         }
       }
@@ -1500,11 +1586,12 @@ export class LocalSimEngine implements SimEngine {
         const s = h.spec;
         if (s.kind === 'OBSTACLE') {
           if (insideObstacle(p, s)) {
-            this.crash(rt, '미등록 장애물 충돌', h.id);
+            this.crash(rt, '미등록 장애물 충돌', h.id, { kind: 'OBSTACLE' });
             break;
           }
           if (!h.discovered && obstacleDistance(p, s, this.config.pathfinding.verticalClearanceM) < this.sensorRange()) {
             h.discovered = true;
+            this.discoveredAt.set(h.id, obstacleDistance(p, s, Infinity));
             h.discoveredBy = d.id;
             const dist = obstacleDistance(p, s, Infinity);
             this.log('warn', `${d.id} 센서가 미등록 장애물 탐지 (거리 ${dist.toFixed(0)}m) → UTM 공유`, h.id, d.id);
@@ -1517,6 +1604,17 @@ export class LocalSimEngine implements SimEngine {
             if (!this.tfrInside.has(key)) {
               this.tfrInside.add(key);
               this.safety.tfrIncursions++;
+              this.pushIncident({
+                kind: 'TFR',
+                title: `${d.id} 임시 비행금지구역 침범`,
+                droneIds: [d.id],
+                position: clone(p),
+                cause: 'TFR_LATE',
+                explanation: this.linkOk(rt) ? `${d.id} 가 발령 직후 구역 안에 있었거나 빠져나오는 중이었습니다.` : `${d.id} 가 통신 두절로 발령을 모른 채 들어갔습니다.`,
+                factors: [],
+                hazardId: h.id,
+                drones: [this.droneContext(rt)],
+              });
               this.log('bad', `${d.id} 임시 비행금지구역 침범`, h.id, d.id);
             }
           } else this.tfrInside.delete(key);
@@ -1528,13 +1626,14 @@ export class LocalSimEngine implements SimEngine {
           const dist = Math.hypot(rx, ry, rz);
           const key = `${d.id}|${h.id}`;
           if (dist < hz.collisionM) {
-            this.crash(rt, '비협조 비행체와 충돌', h.id);
+            this.crash(rt, '비협조 비행체와 충돌', h.id, { kind: 'INTRUDER' });
             break;
           }
           if (dist < hz.nearMissM) {
             if (!this.nearMissActive.has(key)) {
               this.nearMissActive.add(key);
               this.safety.nearMisses++;
+              this.recordNearMiss(rt, h, dist);
               this.log('bad', `${d.id} 비협조 비행체와 근접 ${dist.toFixed(0)}m (NMAC)`, h.id, d.id);
             }
           } else this.nearMissActive.delete(key);
@@ -1594,7 +1693,7 @@ export class LocalSimEngine implements SimEngine {
     this.setPhase(rt, 'HOLD');
     if (reason !== 'TRAFFIC') this.safety.holds++;
     else this.tacticalHolds++;
-    this.rereserve(rt);
+    this.rereserve(rt, holdLabel[reason]);
   }
 
   private endHold(rt: DroneRuntime, onEnd: Hold['onEnd']) {
@@ -1607,8 +1706,9 @@ export class LocalSimEngine implements SimEngine {
       return;
     }
     if (rt.drone.alert === holdLabel[h.reason]) rt.drone.alert = rt.linkLostUntilStep !== null ? '통신두절' : null;
+    this.rejoinPath(rt);
     this.setPhase(rt, h.resumePhase);
-    this.rereserve(rt);
+    this.rereserve(rt, '대기 끝');
   }
 
   /** 현재 위치에서 target 패드까지: [현재 → 순항 고도 → A* 경로 → 패드 상공] + 수직 하강 */
@@ -1691,7 +1791,7 @@ export class LocalSimEngine implements SimEngine {
     ];
     if (legs[1].waypoints.length < 2) legs.splice(1, 1);
     this.setBackLegs(rt, legs, r.route, false);
-    this.rereserve(rt);
+    this.rereserve(rt, '복귀 경로 다시 계획');
   }
 
   private reroute(rt: DroneRuntime, why: string, hazardId?: string) {
@@ -1725,7 +1825,7 @@ export class LocalSimEngine implements SimEngine {
     d.alert = `재경로: ${why}`;
     this.safety.reroutes++;
     this.log('good', `${d.id} ${why} → 재경로 (${r0(d.route?.lengthM)}m)`, hazardId, d.id);
-    this.rereserve(rt);
+    this.rereserve(rt, `재경로: ${why}`);
   }
 
   private returnHome(rt: DroneRuntime, why: string) {
@@ -1748,7 +1848,7 @@ export class LocalSimEngine implements SimEngine {
     this.setPhase(rt, 'RETURN');
     this.safety.returns++;
     this.log('warn', `${d.id} ${why} → 도크 복귀 (${r0(r.route.lengthM)}m)`, undefined, d.id);
-    this.rereserve(rt);
+    this.rereserve(rt, `복귀: ${why}`);
   }
 
   /** 가장 가까운 패드(도크·열린 스테이션)에 비상착륙 */
@@ -1775,10 +1875,10 @@ export class LocalSimEngine implements SimEngine {
       this.setPhase(rt, 'RETURN');
       this.safety.emergencyLandings++;
       this.log('warn', `${d.id} ${why} → 가장 가까운 패드로 비상착륙 (${r0(r.route.lengthM)}m)`, undefined, d.id);
-      this.rereserve(rt);
+      this.rereserve(rt, `비상착륙: ${why}`);
       return;
     }
-    this.crash(rt, `${why} (착륙지 없음)`);
+    this.crash(rt, `${why} (착륙지 없음)`, undefined, { kind: 'NO_SITE' });
   }
 
   private divert(rt: DroneRuntime, hazardId: string) {
@@ -1808,7 +1908,7 @@ export class LocalSimEngine implements SimEngine {
       d.alert = `전환: ${st.name ?? st.id}`;
       this.safety.diverts++;
       this.log('good', `${d.id} ${from} 폐쇄 → ${st.name ?? st.id}로 전환`, hazardId, d.id);
-      this.rereserve(rt);
+      this.rereserve(rt, '스테이션 전환');
       return;
     }
     const h = this.hazards.find((x) => x.id === hazardId);
@@ -1817,8 +1917,9 @@ export class LocalSimEngine implements SimEngine {
     this.startHold(rt, clone(d.position), Math.max(1, end - this.time), 'STATION', 'RESUME', hazardId);
   }
 
-  private crash(rt: DroneRuntime, why: string, hazardId?: string) {
+  private crash(rt: DroneRuntime, why: string, hazardId?: string, detail?: CrashDetail) {
     const d = rt.drone;
+    this.recordCrash(rt, why, hazardId, detail);
     this.unlockAll(d.id);
     const m = rt.mission;
     if (m?.orderId && m.progress.stage === 'OUTBOUND') this.failOrder(m.orderId, `${d.id} 추락`);
@@ -1891,7 +1992,7 @@ export class LocalSimEngine implements SimEngine {
   }
 
   /** 경로·대기가 바뀐 드론의 남은 예약을 지우고 새 예측으로 다시 잡는다 (비상 우선: 충돌 확인 생략) */
-  private rereserve(rt: DroneRuntime) {
+  private rereserve(rt: DroneRuntime, reason: string) {
     const m = rt.mission;
     const d = rt.drone;
     if (!m) return;
@@ -1916,6 +2017,10 @@ export class LocalSimEngine implements SimEngine {
       return;
     }
     this.table.reserve(d.id, pred.baseSlot, pred.footprint);
+    m.track = pred.track;
+    m.trackStartStep = pred.trackStartStep;
+    m.plannedDepartStep = m.legs.departStep;
+    m.replan = { reason, step: this.stepCount };
     if (!m.emergencyPad && pred.returnStartStep !== null) {
       this.addBusy(this.targetPadKey(m.stationId, m.padIndex), pred.outDescendStep ?? this.stepCount, pred.returnStartStep + this.clearSteps(m.stationId, m.backAlt) + this.liftSteps, d.id);
     }
@@ -2208,6 +2313,216 @@ export class LocalSimEngine implements SimEngine {
       const q = o.drone.position;
       return q.z > p.z - 5 && Math.hypot(q.x - p.x, q.y - p.y) < r;
     });
+  }
+
+  // ── 사고 분석 ──
+
+  /** 지금 시각의 예측 위치 (예약할 때 계산한 궤적) */
+  private predictedNow(m: Mission): Vec3 | null {
+    if (!m.track.length) return null;
+    const start = m.trackStartStep ?? m.legs.departStep;
+    const f = Math.max(0, (this.stepCount - start) / this.stepsPerSlot);
+    const i = Math.min(m.track.length - 1, Math.floor(f));
+    const j = Math.min(m.track.length - 1, i + 1);
+    const t = f - Math.floor(f);
+    const a = m.track[i];
+    const b = m.track[j];
+    return { x: a.x + (b.x - a.x) * t, y: a.y + (b.y - a.y) * t, z: a.z + (b.z - a.z) * t };
+  }
+
+  private droneContext(rt: DroneRuntime): DroneContext {
+    const d = rt.drone;
+    const m = rt.mission;
+    const leg = m ? this.currentLeg(m) : undefined;
+    const pr = m?.progress;
+    const predicted = m ? this.predictedNow(m) : null;
+    const bal = m ? this.balconyTargets.has(m.stationId) : false;
+    const legs = pr?.stage === 'OUTBOUND' ? m!.legs.out : pr?.stage === 'RETURN' ? m!.legs.back : null;
+    const lastLeg = !!legs && !!pr && pr.legIndex === legs.length - 1;
+    const end = leg?.waypoints[leg.waypoints.length - 1];
+    return {
+      id: d.id,
+      phase: d.phase,
+      role: d.role,
+      leg: leg?.kind ?? null,
+      stage: pr?.stage ?? null,
+      orderId: d.orderId,
+      dropoff: d.dropoffLabel,
+      position: clone(d.position),
+      speedMs: Math.hypot(d.velocity.x, d.velocity.y, d.velocity.z),
+      windMs: d.weather?.windMs ?? Math.hypot(rt.lastWind.x, rt.lastWind.y),
+      crossTrackM: m && !m.hold && !m.padWait ? this.crossTrack(d) : 0,
+      deviationM: predicted ? Math.hypot(d.position.x - predicted.x, d.position.y - predicted.y, d.position.z - predicted.z) : null,
+      predicted,
+      holdReason: m?.hold ? holdLabel[m.hold.reason] : null,
+      alert: d.alert,
+      battery: d.battery,
+      replan: m?.replan?.reason ?? null,
+      replanAgoSec: m?.replan ? (this.stepCount - m.replan.step) * this.dt : null,
+      slipSec: m ? Math.max(0, (m.legs.departStep - m.plannedDepartStep) * this.dt) : 0,
+      balconyLeg: bal && !!pr && ((pr.stage === 'OUTBOUND' && lastLeg) || (pr.stage === 'RETURN' && pr.legIndex === 0) || pr.stage === 'DWELL'),
+      toLandingM: leg?.kind === 'DESCEND' && lastLeg && end ? Math.hypot(d.position.x - end.x, d.position.y - end.y) : null,
+    };
+  }
+
+  /** 관련 드론의 직전 30초 기록 */
+  private recentLog(ids: string[]): string[] {
+    return this.hazardLog
+      .filter((l) => l.t >= this.time - 30 && ((l.droneId && ids.includes(l.droneId)) || ids.some((id) => l.text.includes(id))))
+      .slice(-8)
+      .map((l) => `T+${l.t.toFixed(1)}s ${l.text}`);
+  }
+
+  private pushIncident(i: Omit<Incident, 'id' | 't' | 'recent'>): Incident {
+    const inc: Incident = { ...i, id: `I${String(++this.incidentSeq).padStart(3, '0')}`, t: this.time, recent: this.recentLog(i.droneIds) };
+    this.incidents.push(inc);
+    if (this.incidents.length > INCIDENT_LIMIT) this.incidents.splice(0, this.incidents.length - INCIDENT_LIMIT);
+    return inc;
+  }
+
+  /** 두 점을 잇는 선이 건물 안전 여유 밖으로만 지나가는지 (2m 간격 표본) */
+  private segmentClear(a: Vec3, b: Vec3): boolean {
+    const n = Math.max(1, Math.ceil(Math.hypot(b.x - a.x, b.y - a.y, b.z - a.z) / 2));
+    for (let k = 0; k <= n; k++) {
+      const t = k / n;
+      if (!this.clearOfBuildings({ x: a.x + (b.x - a.x) * t, y: a.y + (b.y - a.y) * t, z: a.z + (b.z - a.z) * t })) return false;
+    }
+    return true;
+  }
+
+  /** 건물 옆면 안전 여유(경로 탐색과 같은 값) 밖인지 */
+  private clearOfBuildings(p: Vec3): boolean {
+    const pf = this.config.pathfinding;
+    return this.map.buildings.every((b) => b.heightM + pf.verticalClearanceM <= p.z || distanceToPolygon(p.x, p.y, b.footprint) >= pf.buildingClearanceM);
+  }
+
+  /**
+   * 대기로 경로에서 벗어났으면, 다음 지점으로 곧장 가지 않고 지금 구간의 가장 가까운 점으로 먼저 돌아간다.
+   * (곧장 가면 대각선이 건물 안전 여유를 가로지를 수 있다)
+   */
+  private rejoinPath(rt: DroneRuntime) {
+    const m = rt.mission;
+    const d = rt.drone;
+    if (!m) return;
+    const pr = m.progress;
+    if (pr.stage !== 'OUTBOUND' && pr.stage !== 'RETURN') return;
+    const legs = pr.stage === 'OUTBOUND' ? m.legs.out : m.legs.back;
+    const leg = legs[pr.legIndex];
+    if (!leg) return;
+    const i = Math.min(pr.wpIndex, leg.waypoints.length - 1);
+    const a = leg.waypoints[Math.max(0, i - 1)];
+    const b = leg.waypoints[i];
+    const ab = { x: b.x - a.x, y: b.y - a.y, z: b.z - a.z };
+    const l2 = ab.x * ab.x + ab.y * ab.y + ab.z * ab.z;
+    const t = l2 > 0 ? Math.max(0, Math.min(1, ((d.position.x - a.x) * ab.x + (d.position.y - a.y) * ab.y + (d.position.z - a.z) * ab.z) / l2)) : 0;
+    const q = { x: a.x + ab.x * t, y: a.y + ab.y * t, z: a.z + ab.z * t };
+    if (Math.hypot(d.position.x - q.x, d.position.y - q.y, d.position.z - q.z) < REJOIN_M) return;
+    // 지금 자리에서 다음 지점으로 곧장 가도 건물 여유 밖이면 그대로 간다 (돌아가면 느려지고 양보가 늘어난다)
+    if (this.segmentClear(d.position, b)) return;
+    // 후보 구간은 캐시와 공유하므로 이 구간만 복사해서 고친다
+    const wps = [...leg.waypoints];
+    wps.splice(i, 0, q);
+    legs[pr.legIndex] = { ...leg, waypoints: wps };
+    pr.wpIndex = i;
+  }
+
+  /** 지금 수직 이착륙 구간이면 그 기둥과 건물의 관계 (옥상 위 패드인지, 벽까지 거리) */
+  private columnInfo(rt: DroneRuntime, b: { footprint: [number, number][] }): { onThisRoof: boolean; wallM: number } | null {
+    const m = rt.mission;
+    const leg = m ? this.currentLeg(m) : undefined;
+    if (!leg) return null;
+    const a = leg.waypoints[0];
+    const e = leg.waypoints[leg.waypoints.length - 1];
+    if (Math.hypot(a.x - e.x, a.y - e.y) > 1 || Math.abs(a.z - e.z) < 2) return null;
+    return { onThisRoof: pointInPolygon(e.x, e.y, b.footprint), wallM: distanceToPolygon(e.x, e.y, b.footprint) };
+  }
+
+  /** 계획 경로(지금 따라가는 구간)가 그 건물을 지나는지 */
+  private pathHitsBuilding(rt: DroneRuntime, buildingId: string): boolean {
+    const m = rt.mission;
+    const b = this.map.buildings.find((x) => x.id === buildingId);
+    if (!m || !b) return false;
+    const leg = this.currentLeg(m);
+    if (!leg) return false;
+    const i = Math.min(m.progress.wpIndex, leg.waypoints.length - 1);
+    const a = leg.waypoints[Math.max(0, i - 1)];
+    const c = leg.waypoints[i];
+    const n = Math.max(2, Math.ceil(Math.hypot(c.x - a.x, c.y - a.y, c.z - a.z)));
+    for (let k = 0; k <= n; k++) {
+      const t = k / n;
+      const z = a.z + (c.z - a.z) * t;
+      if (z < b.heightM && pointInPolygon(a.x + (c.x - a.x) * t, a.y + (c.y - a.y) * t, b.footprint)) return true;
+    }
+    return false;
+  }
+
+  private recordCrash(rt: DroneRuntime, why: string, hazardId: string | undefined, detail: CrashDetail | undefined) {
+    if (!detail || ('skipIncident' in detail && detail.skipIncident)) return;
+    const d = rt.drone;
+    const c = this.droneContext(rt);
+    const title = `${d.id} 추락 — ${why}`;
+    if (detail.kind === 'MIDAIR') {
+      const o = this.droneContext(detail.other);
+      const r = classifySeparation(c, o, detail.distM, this.config.traffic.minSeparationM, this.useReservations);
+      this.pushIncident({ kind: 'CRASH', title: `${d.id}·${o.id} 공중 충돌`, droneIds: [d.id, o.id], position: c.position, distM: detail.distM, ...r, drones: [c, o] });
+      return;
+    }
+    if (detail.kind === 'BUILDING') {
+      const b = this.map.buildings.find((x) => x.id === detail.buildingId);
+      const r = classifyBuildingCrash(c, b?.name ?? detail.buildingId, this.pathHitsBuilding(rt, detail.buildingId), b ? this.columnInfo(rt, b) : null);
+      this.pushIncident({ kind: 'CRASH', title, droneIds: [d.id], position: c.position, ...r, drones: [c] });
+      return;
+    }
+    const h = hazardId ? this.hazards.find((x) => x.id === hazardId) : undefined;
+    if (detail.kind === 'OBSTACLE') {
+      const v = c.speedMs;
+      const r = classifyHazardCrash(c, 'OBSTACLE', { discoveredAtM: hazardId ? (this.discoveredAt.get(hazardId) ?? null) : null, brakingM: (v * v) / (2 * this.limits.brakeAccel), sensorM: this.sensorRange() });
+      this.pushIncident({ kind: 'CRASH', title, droneIds: [d.id], position: c.position, hazardId, ...r, drones: [c] });
+      return;
+    }
+    if (detail.kind === 'INTRUDER' && h?.spec.kind === 'INTRUDER') {
+      const iv = intruderVelocity(h.spec);
+      const dv = Math.hypot(d.velocity.x, d.velocity.y) * Math.hypot(iv.x, iv.y);
+      const headOn = dv > 0 && (d.velocity.x * iv.x + d.velocity.y * iv.y) / dv < -0.7;
+      const r = classifyHazardCrash(c, 'INTRUDER', { adsb: h.spec.adsb, policy: this.policies.INTRUDER, headOn, sensorM: this.sensorRange() });
+      this.pushIncident({ kind: 'CRASH', title, droneIds: [d.id], position: c.position, hazardId, ...r, drones: [c] });
+      return;
+    }
+    const r = classifyHazardCrash(c, detail.kind === 'BATTERY' ? 'BATTERY' : 'NO_SITE', {});
+    const m = rt.mission;
+    if (detail.kind === 'BATTERY' && m) {
+      const flown = (this.stepCount - m.legs.departStep) * this.dt;
+      r.factors.push(`이륙 후 ${flown.toFixed(0)}초 비행 (예약 때 예측 ${(m.predictedAirSteps * this.dt).toFixed(0)}초), 그중 대기 ${(m.holdSteps * this.dt).toFixed(0)}초`);
+      r.factors.push(`바람 배터리 소모 ×${(d.weather?.drainMult ?? 1).toFixed(2)}`);
+      if (m.holdSteps * this.dt > 60) r.explanation += ` 대기(양보·돌발)가 ${(m.holdSteps * this.dt).toFixed(0)}초 길어져, 출발 때 계산한 배터리 여유를 넘었습니다.`;
+    }
+    this.pushIncident({ kind: 'CRASH', title, droneIds: [d.id], position: c.position, hazardId, ...r, drones: [c] });
+  }
+
+  private recordSeparation(ra: DroneRuntime, rb: DroneRuntime, distM: number): Incident {
+    const a = this.droneContext(ra);
+    const b = this.droneContext(rb);
+    const r = classifySeparation(a, b, distM, this.config.traffic.minSeparationM, this.useReservations);
+    return this.pushIncident({
+      kind: 'SEPARATION',
+      title: `${a.id}·${b.id} 이격 위반 (${distM.toFixed(1)}m)`,
+      droneIds: [a.id, b.id],
+      position: { x: (a.position.x + b.position.x) / 2, y: (a.position.y + b.position.y) / 2, z: (a.position.z + b.position.z) / 2 },
+      distM,
+      ...r,
+      drones: [a, b],
+    });
+  }
+
+  private recordNearMiss(rt: DroneRuntime, h: HazardState, dist: number) {
+    if (h.spec.kind !== 'INTRUDER') return;
+    const c = this.droneContext(rt);
+    const iv = intruderVelocity(h.spec);
+    const d = rt.drone;
+    const dv = Math.hypot(d.velocity.x, d.velocity.y) * Math.hypot(iv.x, iv.y);
+    const headOn = dv > 0 && (d.velocity.x * iv.x + d.velocity.y * iv.y) / dv < -0.7;
+    const r = classifyHazardCrash(c, 'INTRUDER', { adsb: h.spec.adsb, policy: this.policies.INTRUDER, headOn, sensorM: this.sensorRange() });
+    this.pushIncident({ kind: 'NEAR_MISS', title: `${d.id} 비협조 비행체와 근접 ${dist.toFixed(0)}m`, droneIds: [d.id], position: c.position, distM: dist, hazardId: h.id, ...r, drones: [c] });
   }
 
   // ── 발코니 도크 ──
@@ -2668,6 +2983,12 @@ export class LocalSimEngine implements SimEngine {
       bay: this.docks.get(rt.drone.homeDockId)?.kind === 'THRU',
       onPad: false,
       liftPad: null,
+      track: c.pred.track,
+      trackStartStep: null,
+      plannedDepartStep: departStep,
+      replan: null,
+      holdSteps: 0,
+      predictedAirSteps: c.pred.airborneSteps,
       padWait: null,
       loading: false,
       payloadKg,

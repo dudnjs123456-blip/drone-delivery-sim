@@ -26,6 +26,11 @@ interface ViewState {
   followDroneId: string | null;
   /** 카메라가 따라갈 운반 직원 id */
   followRunnerId: string | null;
+  /** 카메라가 따라갈 단지 배송원 id */
+  followCourierId: string | null;
+  /** 배송 따라보기: 주문 하나를 단계별 시점으로 따라간다 */
+  director: { orderId: string; auto: boolean; stage: string | null } | null;
+  setDirector: (d: { orderId: string; auto: boolean; stage: string | null } | null) => void;
   /** 패널에서 선택한 드론 (경로 상세 표시) */
   selectedDroneId: string | null;
   /** 1인칭으로 볼 드론 */
@@ -53,7 +58,7 @@ interface ViewState {
   requestFocus: (x: number, y: number, dist?: number, from?: { x: number; y: number }) => void;
   setFollow: (id: string | null) => void;
   /** (x, y) 로 dist 거리까지 다가간 뒤 그 대상을 따라간다 */
-  track: (target: { kind: 'drone' | 'runner'; id: string }, x: number, y: number, dist: number, from?: { x: number; y: number }) => void;
+  track: (target: { kind: 'drone' | 'runner' | 'courier'; id: string }, x: number, y: number, dist: number, from?: { x: number; y: number }) => void;
   stopFollow: () => void;
   setSelected: (id: string | null) => void;
   enterFpv: (droneId: string) => void;
@@ -71,6 +76,9 @@ export const useViewStore = create<ViewState>((set) => ({
   focusRequest: null,
   followDroneId: null,
   followRunnerId: null,
+  followCourierId: null,
+  director: null,
+  setDirector: (director) => set({ director }),
   selectedDroneId: null,
   fpvDroneId: null,
   pickMode: null,
@@ -81,7 +89,7 @@ export const useViewStore = create<ViewState>((set) => ({
   windAlt: 60,
   toggleWind: () => set((s) => ({ showWind: !s.showWind })),
   setWindAlt: (windAlt) => set({ windAlt }),
-  requestPivot: (p) => set((s) => ({ pivotRequest: { ...p, n: (s.pivotRequest?.n ?? 0) + 1 }, followDroneId: null, followRunnerId: null })),
+  requestPivot: (p) => set((s) => ({ pivotRequest: { ...p, n: (s.pivotRequest?.n ?? 0) + 1 }, followDroneId: null, followRunnerId: null, followCourierId: null })),
   setFlySpeed: (flySpeed) => set({ flySpeed: Math.min(400, Math.max(2, flySpeed)) }),
   setViewMode: (viewMode) => set({ viewMode, prevMode: viewMode, fpvDroneId: null }),
   toggleLabels: () => set((s) => ({ showLabels: !s.showLabels })),
@@ -89,18 +97,19 @@ export const useViewStore = create<ViewState>((set) => ({
   setCamera: (camera) => set({ camera }),
   // 다른 곳으로 이동하면 따라가기를 끈다
   requestFocus: (x, y, dist, from) =>
-    set((s) => ({ focusRequest: { x, y, dist, from, n: (s.focusRequest?.n ?? 0) + 1 }, followDroneId: null, followRunnerId: null })),
-  setFollow: (followDroneId) => set((s) => ({ followDroneId, followRunnerId: null, selectedDroneId: followDroneId ?? s.selectedDroneId })),
+    set((s) => ({ focusRequest: { x, y, dist, from, n: (s.focusRequest?.n ?? 0) + 1 }, followDroneId: null, followRunnerId: null, followCourierId: null })),
+  setFollow: (followDroneId) => set((s) => ({ followDroneId, followRunnerId: null, followCourierId: null, selectedDroneId: followDroneId ?? s.selectedDroneId })),
   track: (target, x, y, dist, from) =>
     set((s) => ({
       focusRequest: { x, y, dist, from, n: (s.focusRequest?.n ?? 0) + 1 },
       followDroneId: target.kind === 'drone' ? target.id : null,
       followRunnerId: target.kind === 'runner' ? target.id : null,
+      followCourierId: target.kind === 'courier' ? target.id : null,
       selectedDroneId: target.kind === 'drone' ? target.id : s.selectedDroneId,
       viewMode: s.viewMode === 'FPV' ? s.prevMode : s.viewMode,
       fpvDroneId: null,
     })),
-  stopFollow: () => set({ followDroneId: null, followRunnerId: null }),
+  stopFollow: () => set({ followDroneId: null, followRunnerId: null, followCourierId: null, director: null }),
   setSelected: (selectedDroneId) => set({ selectedDroneId }),
   enterFpv: (fpvDroneId) =>
     set((s) => ({

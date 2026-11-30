@@ -7,6 +7,7 @@ import type { SimConfig } from '../config';
 import type { HazardLogEntry, HazardSettings, HazardSpec, HazardState, ResponsePolicies, SafetyStats } from '../hazards/types';
 import type { KitchenState, RunnerState } from '../orders/firstMile';
 import type { CourierState, StationQueueState } from '../orders/lastMile';
+import type { Incident } from '../safety/incidents';
 import type { WeatherSnapshot, WeatherState } from '../wind/weather';
 import type { Drone, FleetMode, FlightPhase, MapData, Order, WindState } from '../types';
 
@@ -118,6 +119,8 @@ export interface SimSnapshot {
   fleet: FleetStats;
   /** 발코니 도크: 보급률, 바람 때문에 스테이션으로 돌린 주문 수 */
   balcony: { share: number; fallbacks: number };
+  /** 사고·위반 기록 (원인 분류 포함) */
+  incidents: readonly Incident[];
   weather: WeatherSnapshot;
 }
 

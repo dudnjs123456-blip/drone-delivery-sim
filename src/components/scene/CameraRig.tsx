@@ -8,7 +8,7 @@ import type { MapData } from '@/sim/types';
 import { engine } from '@/store/simStore';
 import { type ViewMode, useViewStore } from '@/store/viewStore';
 import { enuToThree, threeToEnu } from '../coords';
-import { droneDisplayPos, runnerDisplayPos } from '../scenePos';
+import { courierDisplayPos, droneDisplayPos, runnerDisplayPos } from '../scenePos';
 
 type Controls = ComponentRef<typeof OrbitControls>;
 
@@ -18,6 +18,9 @@ interface Pose {
 }
 
 const TOP_HEIGHT = 820;
+/** 궤도·상단 시점에서 카메라를 옮기는 키 */
+const MOVE_KEYS = ['ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight', 'KeyW', 'KeyA', 'KeyS', 'KeyD', 'KeyQ', 'KeyE', 'ShiftLeft', 'ShiftRight'];
+const UP = new THREE.Vector3(0, 1, 0);
 const REPORT_INTERVAL_SEC = 0.1;
 const ORBIT_FOV = 50;
 /** 1인칭: 넓은 시야, 기체 앞쪽 약간 아래를 본다 */
@@ -56,16 +59,41 @@ export function CameraRig({ map }: { map: MapData }) {
   const fly = useRef({ yaw: 0, pitch: 0, keys: new Set<string>() });
   const pivotRequest = useViewStore((s) => s.pivotRequest);
 
-  // 궤도 모드에서도 방향키로 화면 이동
+  /** 궤도·상단 시점 키보드: 방향키·WASD 앞뒤좌우, E 위 / Q 아래 (따라가는 중이면 가까이·멀리, 돌아보기, 높이) */
+  const orbitKeys = useRef(new Set<string>());
   useEffect(() => {
-    const c = controls.current;
-    if (!c) return;
-    c.listenToKeyEvents(window as unknown as HTMLElement);
-    return () => c.stopListenToKeyEvents();
+    const keys = orbitKeys.current;
+    const typing = (e: KeyboardEvent) => ['INPUT', 'SELECT', 'TEXTAREA'].includes((e.target as HTMLElement).tagName);
+    const kd = (e: KeyboardEvent) => {
+      const mode = useViewStore.getState().viewMode;
+      if (mode === 'FLY' || mode === 'FPV' || typing(e) || e.ctrlKey || e.metaKey || e.altKey) return;
+      if (!MOVE_KEYS.includes(e.code)) return;
+      keys.add(e.code);
+      e.preventDefault();
+    };
+    const ku = (e: KeyboardEvent) => keys.delete(e.code);
+    const blur = () => keys.clear();
+    window.addEventListener('keydown', kd);
+    window.addEventListener('keyup', ku);
+    window.addEventListener('blur', blur);
+    return () => {
+      window.removeEventListener('keydown', kd);
+      window.removeEventListener('keyup', ku);
+      window.removeEventListener('blur', blur);
+    };
   }, []);
 
-  const cx = (map.bounds.minX + map.bounds.maxX) / 2;
-  const cy = (map.bounds.minY + map.bounds.maxY) / 2;
+  // 처음 바라볼 곳: 건물이 있는 범위의 가운데 (실제 지도는 건물이 한쪽에 몰려 있을 수 있다)
+  const { cx, cy, span } = useMemo(() => {
+    const xs = map.buildings.flatMap((b) => b.footprint.map((p) => p[0]));
+    const ys = map.buildings.flatMap((b) => b.footprint.map((p) => p[1]));
+    if (!xs.length) return { cx: (map.bounds.minX + map.bounds.maxX) / 2, cy: (map.bounds.minY + map.bounds.maxY) / 2, span: 600 };
+    const [x0, x1, y0, y1] = [Math.min(...xs), Math.max(...xs), Math.min(...ys), Math.max(...ys)];
+    return { cx: (x0 + x1) / 2, cy: (y0 + y1) / 2, span: Math.max(x1 - x0, y1 - y0) };
+  }, [map]);
+  // 가상 단지(약 600m)에서 820m 높이였던 비율을 유지한다
+  const topHeight = Math.max(TOP_HEIGHT, span * 1.35);
+  const orbitScale = Math.max(1, span / 600);
   // 매 렌더마다 새 배열을 넘기면 목표점이 초기화되므로 고정한다
   const initialTarget = useMemo(() => enuToThree(cx, cy, 0), [cx, cy]);
 
@@ -117,16 +145,16 @@ export function CameraRig({ map }: { map: MapData }) {
       // 상단 시점: 단지 전체를 북쪽이 위로 오게 내려다본다.
       // 정확히 수직이면 OrbitControls 가 방위각을 정하지 못하므로 남쪽으로 아주 조금 비켜 둔다
       const t = new THREE.Vector3(...enuToThree(cx, cy, 0));
-      anim.current = { position: new THREE.Vector3(t.x, TOP_HEIGHT, t.z + 1), target: t };
+      anim.current = { position: new THREE.Vector3(t.x, topHeight, t.z + 1), target: t };
       c.enableRotate = false;
     } else {
       anim.current = {
-        position: new THREE.Vector3(...enuToThree(cx - 330, cy - 380, 300)),
+        position: new THREE.Vector3(...enuToThree(cx - 330 * orbitScale, cy - 380 * orbitScale, 300 * orbitScale)),
         target: new THREE.Vector3(...enuToThree(cx, cy, 0)),
       };
       c.enableRotate = true;
     }
-  }, [viewMode, cx, cy, camera, tmp]);
+  }, [viewMode, cx, cy, camera, tmp, topHeight, orbitScale]);
 
   // 자유 비행: W/A/S/D 이동, Q/E 아래·위, Shift 빠르게, 드래그 둘러보기, 휠 속도, Esc 끝
   useEffect(() => {
@@ -309,10 +337,58 @@ export function CameraRig({ map }: { map: MapData }) {
         }
       }
 
+      // 키보드 이동
+      const k = orbitKeys.current;
+      if (k.size) {
+        anim.current = null;
+        const has = (...codes: string[]) => codes.some((x) => k.has(x));
+        const fb = (has('ArrowUp', 'KeyW') ? 1 : 0) - (has('ArrowDown', 'KeyS') ? 1 : 0);
+        const lr = (has('ArrowRight', 'KeyD') ? 1 : 0) - (has('ArrowLeft', 'KeyA') ? 1 : 0);
+        const ud = (has('KeyE') ? 1 : 0) - (has('KeyQ') ? 1 : 0);
+        const fast = has('ShiftLeft', 'ShiftRight') ? 3 : 1;
+        const dt = Math.min(delta, 0.1);
+        const following = !!(followDroneId || view.followRunnerId || view.followCourierId);
+        const offset = tmp.look.copy(camera.position).sub(c.target);
+        const dist = offset.length();
+        if (following) {
+          // 대상 기준: 앞 = 다가가기, 뒤 = 멀어지기, 좌우 = 대상 둘레로 돌기, E/Q = 높이
+          if (fb) offset.multiplyScalar(Math.min(1.5, Math.max(0.5, 1 - fb * 1.2 * fast * dt)));
+          if (lr) offset.applyAxisAngle(UP, -lr * 1.2 * fast * dt);
+          if (ud) offset.y += ud * Math.max(10, dist) * 0.8 * fast * dt;
+          if (offset.length() < 4) offset.setLength(4);
+          camera.position.copy(c.target).add(offset);
+          camera.position.setY(Math.max(1, camera.position.y));
+        } else {
+          // 바라보는 방향의 땅과 평행한 앞뒤, 좌우, 위아래로 카메라와 중심을 함께 옮긴다
+          const speed = Math.max(20, dist * 0.9) * fast * dt;
+          const fwd = tmp.v.copy(c.target).sub(camera.position).setY(0);
+          if (view.viewMode === 'TOP' || fwd.lengthSq() < 1e-6) fwd.set(0, 0, -1);
+          fwd.normalize();
+          const right = new THREE.Vector3(-fwd.z, 0, fwd.x);
+          const mv = new THREE.Vector3().addScaledVector(fwd, fb * speed).addScaledVector(right, lr * speed);
+          mv.y = ud * speed;
+          camera.position.add(mv);
+          c.target.add(mv);
+          if (c.target.y < 0) {
+            camera.position.setY(camera.position.y - c.target.y);
+            c.target.setY(0);
+          }
+        }
+        c.update();
+      }
+
       // 드론 따라가기: 목표점을 드론 쪽으로 부드럽게 옮기고 카메라도 같은 만큼 이동
-      if ((followDroneId || view.followRunnerId) && !anim.current) {
+      if ((followDroneId || view.followRunnerId || view.followCourierId) && !anim.current) {
         let p: { x: number; y: number; z: number } | null = null;
-        if (view.followRunnerId) {
+        if (view.followCourierId) {
+          const all = engine.getSnapshot().couriers;
+          const cr = all.find((x) => x.id === view.followCourierId);
+          if (cr) {
+            const slot = all.filter((x) => x.stationId === cr.stationId).findIndex((x) => x.id === cr.id);
+            const pos = courierDisplayPos(cr, slot);
+            p = pos.visible ? pos.pos : { ...pos.pos, z: 0 };
+          }
+        } else if (view.followRunnerId) {
           const r = engine.getSnapshot().runners.find((x) => x.id === view.followRunnerId);
           if (r) p = runnerDisplayPos(r).pos;
         } else {
@@ -358,7 +434,6 @@ export function CameraRig({ map }: { map: MapData }) {
       maxPolarAngle={Math.PI - 0.05}
       zoomToCursor
       screenSpacePanning
-      keyPanSpeed={25}
       // 사용자가 조작을 시작하면 진행 중인 전환 애니메이션을 멈춘다
       onStart={() => {
         anim.current = null;

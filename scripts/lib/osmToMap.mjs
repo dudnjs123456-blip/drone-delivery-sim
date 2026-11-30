@@ -360,6 +360,7 @@ export function osmToMap(osm, opt) {
     for (const a of [-5, 0, 5]) for (const bb of [-5, 0, 5]) parking.push(at(f, pc + a, bb));
     if (!allInside([...pads, ...parking], b.footprint, 1.5)) return null;
     if ([...pads, ...parking].some(([x, y]) => inNfz(x, y))) return null;
+    if (!padsClearOfTaller(pads, b, buildings)) return null;
     const center = at(f, pc, 0);
     return { b, f, pads, parking, center };
   };
@@ -450,7 +451,7 @@ export function osmToMap(osm, opt) {
   // 드론 스루: 가게 건물 옥상에 패드 1개 + 적재 칸이 들어가면 가게 전용 도크
   for (const st of stores) {
     const b = buildings.find((x) => x.id === st.buildingId);
-    const t = b && b.heightM <= DOCK_MAX_ROOF_M ? thruLayout(b, usedPads, usedSpots, inNfz) : null;
+    const t = b && b.heightM <= DOCK_MAX_ROOF_M ? thruLayout(b, usedPads, usedSpots, inNfz, buildings) : null;
     if (!t) {
       warnings.push(`${st.name}: 건물 옥상에 드론 스루 패드가 들어가지 않아 ${st.dockId === 'dock-a' ? '도크 A' : '도크 C'}를 함께 씁니다`);
       continue;
@@ -507,7 +508,8 @@ export function osmToMap(osm, opt) {
       ([px, py]) =>
         inBounds(px, py, 15) &&
         !inNfz(px, py) &&
-        buildings.every((b) => distanceToPolygon(px, py, b.footprint) >= STATION_CLEAR_M) &&
+        // 높은 건물 옆일수록 더 띄운다 (강풍 속 수직 이착륙에 빌딩풍이 세다): 8m 와 10m + 높이 10% 중 큰 값
+        buildings.every((b) => distanceToPolygon(px, py, b.footprint) >= Math.max(STATION_CLEAR_M, 10 + b.heightM * 0.1)) &&
         others.every((o) => Math.hypot(px - o[0], py - o[1]) >= STATION_PAD_SPACING_M),
     );
   const placed = [];
@@ -595,8 +597,17 @@ function nearestOnRing(x, y, poly) {
   return best;
 }
 
+/** 옥상 패드가 더 높은 이웃 건물 벽에서 10m + (높이 차의 10%) 이상 떨어져 있는지 */
+function padsClearOfTaller(pads, b, buildings) {
+  return buildings.every((o) => {
+    if (o.id === b.id || o.heightM <= b.heightM) return true;
+    const need = 10 + (o.heightM - b.heightM) * 0.1;
+    return pads.every(([x, y]) => distanceToPolygon(x, y, o.footprint) >= need);
+  });
+}
+
 /** 가게 옥상: 패드 1개(한쪽 끝) + 적재 칸 2×3(5m) + 선반. 다른 패드와 30m 이상 */
-function thruLayout(b, usedPads, usedSpots, inNfz) {
+function thruLayout(b, usedPads, usedSpots, inNfz, buildings) {
   const f = principalFrame(b.footprint);
   if (f.L < 24 || f.W < 11) return null;
   for (const sgn of [1, -1]) {
@@ -609,6 +620,7 @@ function thruLayout(b, usedPads, usedSpots, inNfz) {
     if (!allInside([pad, ...parking, shelf], b.footprint, 1.5)) continue;
     const near = (pts, r) => pts.some(([x, y]) => usedSpots.some((q) => Math.hypot(q.x - x, q.y - y) < r));
     if (near([pad], 9) || near([...parking, shelf], 4)) continue;
+    if (!padsClearOfTaller([pad], b, buildings)) continue;
     if ([pad, ...parking].some(([x, y]) => inNfz(x, y))) continue;
     return { pad, parking, shelf };
   }

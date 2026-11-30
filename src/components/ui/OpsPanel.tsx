@@ -12,6 +12,7 @@ import { phaseColor, phaseLabel } from '../phase';
 import { runnerDisplayPos } from '../scenePos';
 import { DroneCard } from './DronePanel';
 import { DashboardPanel } from './DashboardPanel';
+import { startDirector } from './DeliveryDirector';
 import { FleetSection } from './FleetSection';
 import { HazardPanel } from './HazardPanel';
 import { WeatherPanel } from './WeatherPanel';
@@ -116,6 +117,13 @@ function OrdersSection() {
                 <td className="font-mono">{o.droneId ?? '-'}</td>
                 <td className={`text-right ${o.status === 'DELIVERED' ? 'text-emerald-700' : 'text-slate-800'}`}>
                   {orderStatusLabel[o.status]}
+                </td>
+                <td className="w-6 text-right">
+                  {o.mode === 'DRONE' && (
+                    <button onClick={() => startDirector(o.id)} className="rounded px-1 hover:bg-fuchsia-100" title="이 주문을 단계별 시점으로 따라보기">
+                      🎬
+                    </button>
+                  )}
                 </td>
               </tr>
             ))}

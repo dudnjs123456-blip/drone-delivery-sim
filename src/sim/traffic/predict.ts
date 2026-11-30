@@ -25,6 +25,8 @@ export interface MissionPrediction {
   doneStep: number;
   airborneSteps: number;
   footprint: Footprint;
+  /** 예측 위치: 출발 스텝(0)부터 시간 칸마다 (사고 분석에서 실제와 비교) */
+  track: Vec3[];
 }
 
 const MAX_STEPS = 40 * 60 * 20; // 50ms 기준 40분 (강풍 등으로 끝나지 않는 경로 방지)
@@ -40,6 +42,9 @@ export interface RemainingPrediction {
   outDescendStep: number | null;
   backDescendStep: number | null;
   doneStep: number;
+  /** 예측 위치: trackStartStep 부터 시간 칸마다 */
+  track: Vec3[];
+  trackStartStep: number;
 }
 
 /**
@@ -72,7 +77,10 @@ export function predictRemaining(
     while (fp.length <= slot) fp.push(new Set());
     cellsAround(table, kin.position.x, kin.position.y, kin.position.z, buffer.marginM, fp[slot]);
   };
+  const track: Vec3[] = [];
+  const trackStartStep = (baseSlot + 1) * stepsPerSlot;
   for (let step = stepNow + 1; step < stepNow + MAX_STEPS; step++) {
+    if (step >= trackStartStep && (step - trackStartStep) % stepsPerSlot === 0) track.push({ ...kin.position });
     if (hold && step < hold.untilStep) {
       stepAlongPath(kin, [hold.point, hold.point], 1, lim, dt, windAt?.(kin.position));
       add(step);
@@ -98,6 +106,8 @@ export function predictRemaining(
         outDescendStep,
         backDescendStep,
         doneStep: step,
+        track,
+        trackStartStep,
       };
     }
     if (inAir(pr.stage, kin.position.z)) add(step);
@@ -146,8 +156,10 @@ export function predictMission(
   let outDescendStep = -1;
   let backDescendStep = -1;
   let airborneSteps = 0;
+  const track: Vec3[] = [];
 
   for (let step = 0; step < MAX_STEPS; step++) {
+    if (step % stepsPerSlot === 0) track.push({ ...kin.position });
     const ev = stepMission(m, pr, kin, step, lim, dt, windAt);
     if (ev === 'LANDED') landedStep = step;
     if (ev === 'RETURN_START') returnStartStep = step;
@@ -167,6 +179,7 @@ export function predictMission(
           fp.map((s) => (s ? [...s] : [])),
           buffer.time,
         ),
+        track,
       };
     }
     if (inAir(pr.stage, kin.position.z)) {

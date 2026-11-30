@@ -5,6 +5,7 @@ import { defaultConfig } from '@/sim/config';
 import { defaultMap } from '@/sim/map/defaultMap';
 import { HIST_BIN_MIN, ordersToCsv } from '@/store/orderStats';
 import { HISTORY_EVERY_SEC, type HistorySample, ORDER_SEGMENTS, SEGMENT_GROUPS, engine, useSimStore } from '@/store/simStore';
+import { IncidentPanel } from './IncidentPanel';
 import { formatClock } from './SimControls';
 
 const fmtMin = (v: number | null) => (v === null ? '-' : `${Math.floor(v / 60)}:${String(Math.round(v % 60)).padStart(2, '0')}`);
@@ -362,6 +363,7 @@ export function DashboardPanel() {
         <Stat label="90%" value={fmtMin(d.p90Sec)} sub="10건 중 9건" />
         <Stat label="시간당 처리" value={d.perHour === null ? '-' : d.perHour.toFixed(1)} sub="완료 건/시간" />
       </div>
+      <IncidentPanel />
       <SegmentCard />
       <ModeCard />
       <HistogramCard />

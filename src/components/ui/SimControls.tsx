@@ -5,6 +5,7 @@ import { defaultConfig } from '@/sim/config';
 import { defaultMap } from '@/sim/map/defaultMap';
 import { activeDocks } from '@/sim/map/pads';
 import { useSimStore } from '@/store/simStore';
+import { startDirector } from './DeliveryDirector';
 
 export function formatClock(sec: number): string {
   const s = Math.floor(sec);
@@ -90,6 +91,19 @@ export function SimControls() {
         title={idle ? '대기 중인 드론으로 시험 비행' : '대기 중인 드론이 없습니다'}
       >
         🛫 시험 비행
+      </button>
+      <button
+        onClick={() => {
+          // 진행 중인 주문이 없으면 하나 넣고 따라간다
+          if (!startDirector()) {
+            useSimStore.getState().createOrder();
+            startDirector();
+          }
+        }}
+        className={`${btn} bg-fuchsia-700 text-white hover:bg-fuchsia-600`}
+        title="주문 하나를 조리부터 문 앞까지 단계별 시점으로 따라갑니다"
+      >
+        🎬 배송 따라보기
       </button>
       {message && !message.ok && <span className="text-xs text-red-600">{message.text}</span>}
     </div>
