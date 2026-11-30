@@ -183,8 +183,7 @@ describe('엔진: 날씨 영향', () => {
     // 드론이 스테이션·발코니까지 실어 나른 주문
     expect(s.orders.filter((o) => o.t.landed !== undefined).length).toBeGreaterThan(20);
     expect(s.safety.crashes).toBe(0);
-    // 돌풍 속에서 둘 다 양보 대기 중인 드론이 15m 기준을 순간적으로 0.2m 안쪽까지 넘는 경우가 남는다 (시드 5개 중 3개, 최소 14.87m).
-    // 그보다 깊이 들어오면 실패로 본다
-    expect(minD).toBeGreaterThanOrEqual(defaultConfig.traffic.minSeparationM - 0.5);
+    expect(s.traffic.violationEvents).toBe(0);
+    expect(minD).toBe(Infinity);
   }, 120_000);
 });

@@ -86,6 +86,13 @@ const PHASE_LOG_LIMIT = 2000;
 const PAD_WAIT_OFFSET_M = 25;
 /** 격납고 ↔ 패드 지상 이동 표시 시간 (s) */
 const TAXI_SEC = 6;
+/**
+ * 근접 회피 시작 거리에 더하는 제동 거리 비율. 1 이면 너무 일찍 멈춰 처리량이 15% 줄고, 0 이면 돌풍 속에서 15m 를 순간 넘는다.
+ * 시드 5개 × 풍속 2·4·6m/s 에서 0.3 이 위반 0, 처리량 유지
+ */
+const BRAKE_FACTOR = 0.3;
+/** 양보 대기를 상대가 가까이 있다는 이유로 늘릴 수 있는 최대 시간 (s) */
+const MAX_TRAFFIC_HOLD_SEC = 30;
 /** 이륙한 패드를 놓아 주는 높이·거리 (m): 최소 이격 안에서는 다른 드론이 패드를 쓰지 못한다 */
 const PAD_CLEAR_M = 15;
 /** 같은 옥상의 공용 도크 ↔ 가게 도크 지상 이동 표시 시간 (s) */
@@ -103,6 +110,8 @@ type HoldReason = 'INTRUDER' | 'OBSTACLE' | 'LINK' | 'STATION' | 'TRAFFIC';
 interface Hold {
   point: Vec3;
   untilStep: number;
+  /** 대기를 처음 시작한 스텝 (연장 상한 계산) */
+  startStep: number;
   reason: HoldReason;
   hazardId?: string;
   onEnd: 'RESUME' | 'RTH';
@@ -646,6 +655,10 @@ export class LocalSimEngine implements SimEngine {
     }
 
     if (m.hold) {
+      // 양보 대기는 상대가 아직 가까이서 다가오고 있으면 1초씩 늘린다 (풀리자마자 다시 가속해 다가가지 않게)
+      if (step >= m.hold.untilStep && m.hold.reason === 'TRAFFIC' && step - m.hold.startStep < MAX_TRAFFIC_HOLD_SEC / this.dt && this.trafficStillNear(rt)) {
+        m.hold.untilStep = step + this.stepsPerSlot;
+      }
       if (step >= m.hold.untilStep) {
         this.endHold(rt, m.hold.onEnd);
       } else {
@@ -1100,7 +1113,7 @@ export class LocalSimEngine implements SimEngine {
     // 바람이 없으면 예약대로 정확히 날므로 필요 없다 (오히려 지연이 연쇄된다)
     if (t.tacticalExtraM < 0 || this.weather!.windMeanMs <= 0.5) return;
     // 지금 속도로 lookahead 초 안에 (최소 이격 + 여유)보다 가까워질 쌍을 찾는다 (최근접점, CPA)
-    const sepGoal = t.minSeparationM + t.tacticalExtraM;
+    const sepBase = t.minSeparationM + t.tacticalExtraM;
     const look = t.tacticalLookaheadSec;
     const air = this.runtimes.filter((r) => r.mission && this.flying(r));
     // 발코니 투입 중인 드론은 멈출 수 없으므로 상대가 양보한다
@@ -1109,6 +1122,9 @@ export class LocalSimEngine implements SimEngine {
       for (let j = i + 1; j < air.length; j++) {
         const a = air[i].drone;
         const b = air[j].drone;
+        // 멈추는 데도 거리가 든다: 빠른 쪽 제동 거리의 일부만큼 일찍 양보를 시작한다
+        const vmax = Math.max(Math.hypot(a.velocity.x, a.velocity.y, a.velocity.z), Math.hypot(b.velocity.x, b.velocity.y, b.velocity.z));
+        const sepGoal = sepBase + BRAKE_FACTOR * (vmax * vmax) / (2 * this.config.drone.maxAccelMs2);
         const rx = a.position.x - b.position.x;
         const ry = a.position.y - b.position.y;
         const rz = a.position.z - b.position.z;
@@ -1572,7 +1588,8 @@ export class LocalSimEngine implements SimEngine {
     const d = rt.drone;
     if (!m || !AIRBORNE.has(d.phase)) return;
     const resumePhase = m.hold ? m.hold.resumePhase : d.phase;
-    m.hold = { point, untilStep: this.stepCount + Math.round(durSec / this.dt), reason, hazardId, onEnd, resumePhase };
+    const startStep = m.hold?.reason === reason ? m.hold.startStep : this.stepCount;
+    m.hold = { point, untilStep: this.stepCount + Math.round(durSec / this.dt), startStep, reason, hazardId, onEnd, resumePhase };
     d.alert = holdLabel[reason];
     this.setPhase(rt, 'HOLD');
     if (reason !== 'TRAFFIC') this.safety.holds++;
@@ -2157,6 +2174,25 @@ export class LocalSimEngine implements SimEngine {
         c.buildingId = null;
       }
     }
+  }
+
+  /** 양보 대기 중인 드론 근처(이격 + 여유 + 3m)에 아직 다가오는 드론이 있는지 */
+  private trafficStillNear(rt: DroneRuntime): boolean {
+    const t = this.config.traffic;
+    const r = t.minSeparationM + t.tacticalExtraM + 3;
+    const me = rt.drone;
+    return this.runtimes.some((o) => {
+      if (o === rt || !o.mission || !this.flying(o)) return false;
+      const q = o.drone;
+      const rx = q.position.x - me.position.x;
+      const ry = q.position.y - me.position.y;
+      const rz = q.position.z - me.position.z;
+      const d = Math.hypot(rx, ry, rz);
+      if (d > r) return false;
+      // 상대도 멈춰 있으면 기다려도 풀리지 않는다 (서로 기다리기 방지): 비켜 서기가 맡는다
+      const closing = rx * (q.velocity.x - me.velocity.x) + ry * (q.velocity.y - me.velocity.y) + rz * (q.velocity.z - me.velocity.z) < 0;
+      return !o.mission.hold && closing;
+    });
   }
 
   /** 근접 회피를 쓰는 바람인지 */
