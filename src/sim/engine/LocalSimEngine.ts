@@ -43,12 +43,13 @@ import {
 import { activeDocks, dockLaunchPads, dockParking, stationPads, storeDockId } from '../map/pads';
 import { type KitchenState, type RunnerState, kitchenProfile } from '../orders/firstMile';
 import { type CourierState, type StationQueueState, courierPath, floorsOf, inBuildingSec, takeBatch, walkSec } from '../orders/lastMile';
+import { pickBalcony } from '../orders/balcony';
 import { distanceToPolygon } from '../pathfinding/obstacles';
 import { type PlanResult, PathPlanner } from '../pathfinding/planner';
 import { type MissionPrediction, predictMission, predictRemaining } from '../traffic/predict';
 import { ReservationTable } from '../traffic/reservationTable';
 import { findSeparationViolations } from '../traffic/separation';
-import type { Dock, Drone, DroneRole, FleetMode, FlightPhase, MapData, Order, RouteInfo, Station, Vec3, WindState } from '../types';
+import type { BalconyDock, Dock, Drone, DroneRole, FleetMode, FlightPhase, MapData, Order, RouteInfo, Station, Vec3, WindState } from '../types';
 import { Rng } from '../util/rng';
 import {
   CALM,
@@ -260,6 +261,13 @@ export class LocalSimEngine implements SimEngine {
   /** 드론 운영 방식 (초기화해도 유지) */
   private fleetMode: FleetMode | undefined;
   private fleetStats: FleetStats = emptyFleetStats();
+  /** 발코니 도크 보급률 (초기화해도 유지) */
+  private balconyShare: number | undefined;
+  /** 발코니 배송 주문의 착륙 지점: `bal:주문id` → 도크 */
+  private balconyTargets = new Map<string, BalconyDock>();
+  /** 발코니 도크 추첨용 (다른 무작위 흐름에 영향을 주지 않게 따로) */
+  private bRng = new Rng(1);
+  private balconyFallbacks = 0;
 
   // 날씨·바람 (사용자가 정한 날씨는 초기화해도 유지한다)
   private weather: WeatherState | undefined;
@@ -326,6 +334,10 @@ export class LocalSimEngine implements SimEngine {
     this.stepCount = 0;
     this.rng = new Rng(seed);
     this.lmRng = new Rng(seed * 7919 + 17);
+    this.bRng = new Rng(seed * 104729 + 31);
+    this.balconyShare ??= config.lastMile.balcony.share;
+    this.balconyTargets.clear();
+    this.balconyFallbacks = 0;
     this.orders = [];
     this.ordersById.clear();
     this.queue = [];
@@ -435,6 +447,7 @@ export class LocalSimEngine implements SimEngine {
         role,
         storeId,
         ferryTo: null,
+        dropoffLabel: null,
         orderId: null,
         path: [],
         pathIndex: 0,
@@ -485,6 +498,7 @@ export class LocalSimEngine implements SimEngine {
       firstMileScale: this.firstMileScale,
       fleetMode: mode,
       fleet: this.fleetStats,
+      balcony: { share: this.balconyShare, fallbacks: 0 },
       weather: this.weatherSnapshot(),
     };
     this.updateZones(true);
@@ -509,6 +523,7 @@ export class LocalSimEngine implements SimEngine {
     s.hazardSettings = this.hazardSettings;
     s.firstMileScale = this.firstMileScale!;
     s.fleet = this.fleetStats;
+    s.balcony = { share: this.balconyShare!, fallbacks: this.balconyFallbacks };
     s.weather = this.weatherSnapshot();
     s.wind = this.wind;
     return s;
@@ -548,6 +563,10 @@ export class LocalSimEngine implements SimEngine {
         // 드론 배치가 바뀌므로 처음부터 다시 시작한다
         this.fleetMode = cmd.mode;
         this.reset();
+        return { ok: true };
+      case 'SET_BALCONY_SHARE':
+        // 앞으로 들어오는 주문부터 적용
+        this.balconyShare = Math.min(1, Math.max(0, cmd.share));
         return { ok: true };
       case 'SET_FIRST_MILE_SCALE':
         this.firstMileScale = Math.max(0, cmd.scale);
@@ -664,11 +683,24 @@ export class LocalSimEngine implements SimEngine {
         return;
       }
     }
+    // 바람 속 이륙 전 상공 확인: 예약은 평균 바람 예측이라, 근접 회피로 멈춘 드론이 이륙 기둥 위에 있을 수 있다
+    if (this.windy()) {
+      const pr0 = m.progress;
+      if (pr0.stage === 'DWELL' && step >= pr0.dwellUntilStep) {
+        const bal = this.balconyTargets.get(m.stationId);
+        if (this.columnBusy(rt, bal ? bal.approach : d.position)) pr0.dwellUntilStep = step + this.stepsPerSlot;
+      } else if (pr0.stage === 'SCHEDULED' && step >= m.legs.departStep && this.columnBusy(rt, m.dockPad)) {
+        m.legs.departStep = step + this.stepsPerSlot;
+        d.departAt = m.legs.departStep * this.dt;
+      }
+    }
     this.updateTurbulence(rt, dt);
     const leg = this.currentLeg(m);
     // 착륙할 패드는 하강을 시작할 때 잡는다 (계획의 패드 점유 시작과 같은 시점).
     // 못 잡으면 패드 바로 위가 아니라 옆으로 비켜 기다린다 — 패드에서 이륙하는 드론과 겹치지 않게.
-    const pad = leg?.kind === 'DESCEND' ? leg.waypoints[leg.waypoints.length - 1] : null;
+    // 발코니 비행의 진입점 하강은 공중 지점이라 잠그지 않는다 (벽면 잠금이 맡는다). 마지막 접근 구간만 도크를 잠근다
+    const lastOut = m.progress.stage === 'OUTBOUND' && m.progress.legIndex === m.legs.out.length - 1;
+    const pad = leg?.kind === 'DESCEND' && (!this.balconyTargets.has(m.stationId) || m.progress.stage !== 'OUTBOUND' || lastOut) ? leg.waypoints[leg.waypoints.length - 1] : null;
     if (pad) {
       if (!this.tryLockPad(pad, d.id)) {
         if (!m.padWait) {
@@ -721,12 +753,17 @@ export class LocalSimEngine implements SimEngine {
         d.route = null;
         if (d.alert && !d.linkLostUntil) d.alert = null;
         this.setPhase(rt, 'LANDED');
-        if (this.closedStations.has(m.stationId)) {
+        if (this.closedStations.has(m.stationId) && !this.balconyTargets.has(m.stationId)) {
           this.safety.closedLandings++;
           this.log('bad', `폐쇄된 ${this.stationName(m.stationId)}에 착륙 (지상 인원 위험)`, this.closedStations.get(m.stationId), d.id);
         }
         const o = m.orderId ? this.ordersById.get(m.orderId) : undefined;
-        if (o) {
+        if (o && this.balconyTargets.has(m.stationId)) {
+          // 발코니 도크 앞: 투입하는 동안 떠 있고, 물러나기 시작할 때 배송 완료
+          o.t.landed = this.time;
+          o.t.courierPickup = this.time;
+          o.status = 'LAST_MILE';
+        } else if (o) {
           o.t.landed = this.time;
           // 스테이션 배송원 대기열로: 배송원이 문 앞까지 나른다
           o.status = 'AT_STATION';
@@ -734,11 +771,19 @@ export class LocalSimEngine implements SimEngine {
         }
         break;
       }
-      case 'RETURN_START':
+      case 'RETURN_START': {
         d.path = m.backPath;
         d.route = m.backRoute;
         this.setPhase(rt, 'RETURN');
+        const o = m.orderId ? this.ordersById.get(m.orderId) : undefined;
+        if (o && this.balconyTargets.has(m.stationId) && o.status === 'LAST_MILE') {
+          o.status = 'DELIVERED';
+          o.t.delivered = this.time;
+          this.emit({ type: 'ORDER_DELIVERED', orderId: o.id });
+        }
+        d.dropoffLabel = null;
         break;
+      }
       case 'ARRIVED_HOME':
         this.arriveHome(rt);
         return;
@@ -751,9 +796,14 @@ export class LocalSimEngine implements SimEngine {
     this.afterMove(rt, dt);
   }
 
+  /** 공중에 떠 있는지 (발코니 도크 앞 투입 중도 공중이다) */
+  private flying(rt: DroneRuntime): boolean {
+    return AIRBORNE.has(rt.drone.phase) || (rt.drone.phase === 'LANDED' && !!rt.mission && this.balconyTargets.has(rt.mission.stationId));
+  }
+
   private afterMove(rt: DroneRuntime, dt: number) {
     const d = rt.drone;
-    if (!AIRBORNE.has(d.phase)) {
+    if (!this.flying(rt)) {
       d.weather = null;
       return;
     }
@@ -1010,8 +1060,10 @@ export class LocalSimEngine implements SimEngine {
     const d = rt.drone;
     const m = rt.mission!;
     // 격납고로 들어가거나 (비상착륙이면 그대로 남는다)
-    if (!m.emergencyPad) this.unlockPad(m.dockPad, d.id);
+    // 평소 복귀면 이번 비행에 잡은 패드(발코니 진입점 포함)를 모두 놓는다
+    if (!m.emergencyPad) this.unlockAll(d.id);
     if (m.liftPad) this.unlockPad(m.liftPad, d.id);
+    d.dropoffLabel = null;
     const home = this.dockPads.get(d.homeDockId)!;
     const atHome = !m.emergencyPad || home.some((p) => p.x === m.emergencyPad!.x && p.y === m.emergencyPad!.y);
     rt.mission = null;
@@ -1050,7 +1102,9 @@ export class LocalSimEngine implements SimEngine {
     // 지금 속도로 lookahead 초 안에 (최소 이격 + 여유)보다 가까워질 쌍을 찾는다 (최근접점, CPA)
     const sepGoal = t.minSeparationM + t.tacticalExtraM;
     const look = t.tacticalLookaheadSec;
-    const air = this.runtimes.filter((r) => r.mission && AIRBORNE.has(r.drone.phase));
+    const air = this.runtimes.filter((r) => r.mission && this.flying(r));
+    // 발코니 투입 중인 드론은 멈출 수 없으므로 상대가 양보한다
+    const dwelling = (r: DroneRuntime) => r.drone.phase === 'LANDED';
     for (let i = 0; i < air.length; i++) {
       for (let j = i + 1; j < air.length; j++) {
         const a = air[i].drone;
@@ -1084,7 +1138,18 @@ export class LocalSimEngine implements SimEngine {
         const dLater = ifStops(later.drone, earlier.drone);
         const dEarlier = ifStops(earlier.drone, later.drone);
         // 늦게 출발한 쪽이 멈춰서 해결되면 그쪽이, 아니면 더 멀어지는 쪽이 양보한다
-        const yielder = dLater >= sepGoal ? later : dEarlier >= sepGoal ? earlier : dLater >= dEarlier ? later : earlier;
+        let yielder = dLater >= sepGoal ? later : dEarlier >= sepGoal ? earlier : dLater >= dEarlier ? later : earlier;
+        // 수직 상승 중인데 바로 위(수평 이격 안)에 다른 드론이 있으면 올라가던 쪽이 멈춘다 (멈춘 드론 아래로 치고 올라가지 않게)
+        const climbingUnder = (x: DroneRuntime, o: DroneRuntime) =>
+          x.drone.velocity.z > 0.5 && Math.hypot(x.drone.velocity.x, x.drone.velocity.y) < 1 && o.drone.position.z > x.drone.position.z &&
+          Math.hypot(o.drone.position.x - x.drone.position.x, o.drone.position.y - x.drone.position.y) < sepGoal;
+        if (climbingUnder(air[i], air[j])) yielder = air[i];
+        else if (climbingUnder(air[j], air[i])) yielder = air[j];
+        if (dwelling(yielder)) yielder = yielder === later ? earlier : later;
+        if (dwelling(yielder)) continue;
+        // 고른 쪽이 이미 멈춰 있으면, 움직이는 상대가 멈춰야 한다
+        const otherRt = yielder === later ? earlier : later;
+        if (yielder.mission!.hold && !otherRt.mission!.hold && !dwelling(otherRt)) yielder = otherRt;
         if (yielder.mission!.hold) {
           // 이미 멈춰 있는데도 가깝다 (둘 다 대기 중이거나 바람에 밀림): 양보 대기 중인 쪽이 상대에게서 비켜 선다
           const d = Math.sqrt(d2);
@@ -1108,7 +1173,7 @@ export class LocalSimEngine implements SimEngine {
   }
 
   private checkSeparation() {
-    const airborne = this.drones.filter((d) => AIRBORNE.has(d.phase));
+    const airborne = this.runtimes.filter((r) => this.flying(r)).map((r) => r.drone);
     const pairs = findSeparationViolations(airborne, this.config.traffic.minSeparationM);
     if (pairs.length === 0 && this.activePairs.size === 0) return;
     const next = new Map<string, SimEvent>();
@@ -1835,7 +1900,7 @@ export class LocalSimEngine implements SimEngine {
     }
     this.table.reserve(d.id, pred.baseSlot, pred.footprint);
     if (!m.emergencyPad && pred.returnStartStep !== null) {
-      this.addBusy(this.targetPadKey(m.stationId, m.padIndex), pred.outDescendStep ?? this.stepCount, pred.returnStartStep, d.id);
+      this.addBusy(this.targetPadKey(m.stationId, m.padIndex), pred.outDescendStep ?? this.stepCount, pred.returnStartStep + this.clearSteps(m.stationId, m.backAlt) + this.liftSteps, d.id);
     }
     this.addBusy(m.dockPadKey, pred.backDescendStep ?? this.stepCount, pred.doneStep + this.stepsPerSlot, d.id);
   }
@@ -1868,6 +1933,17 @@ export class LocalSimEngine implements SimEngine {
       droneId: null,
       t: { created: this.time },
     };
+    // 발코니 도크가 있는 가구인지 (보급률만큼). 추첨은 항상 같은 횟수로 해서 보급률을 바꿔도 다른 주문은 그대로
+    const draw = this.bRng.next();
+    const dock = pickBalcony(this.map, this.config, dest, this.bRng);
+    if (dock && draw < this.balconyShare!) {
+      order.dropoff = 'BALCONY';
+      order.balcony = dock;
+      const tid = `bal:${id}`;
+      this.balconyTargets.set(tid, dock);
+      this.stations.set(tid, { id: tid, name: `${dest.name ?? dest.id} ${dock.floor}층 발코니`, position: dock.approach, pads: 1, couriers: 0, servesBuildingIds: [] });
+      this.pads.set(tid, [dock.approach]);
+    } else order.dropoff = 'STATION';
     this.orders.push(order);
     this.ordersById.set(id, order);
     // 주방 → 포장 → 직원 운반을 거쳐 도크에 도착하면 드론 배정 대기열에 들어간다
@@ -1899,7 +1975,14 @@ export class LocalSimEngine implements SimEngine {
         remaining.push(orderId);
         continue;
       }
-      if (this.closedStations.has(o.stationId)) {
+      if (o.dropoff === 'BALCONY' && this.balconyTooWindy(o.balcony!)) {
+        // 벽 옆 진입은 바람에 약하다: 이 주문은 스테이션으로
+        o.dropoff = 'STATION';
+        this.balconyFallbacks++;
+        this.log('info', `주문 ${o.id}: 발코니 진입점 바람이 기준을 넘어 ${this.stationName(o.stationId)} 배송으로 전환`);
+      }
+      const target = o.dropoff === 'BALCONY' ? `bal:${o.id}` : o.stationId;
+      if (target === o.stationId && this.closedStations.has(o.stationId)) {
         const alt = this.policies.STATION_CLOSED === 'DIVERT' ? this.nearestOpenStation(o.stationId) : null;
         if (!alt) {
           remaining.push(orderId);
@@ -1915,7 +1998,7 @@ export class LocalSimEngine implements SimEngine {
         .sort((a, b) => Number(a.drone.role === 'SHARED') - Number(b.drone.role === 'SHARED') || b.drone.battery - a.drone.battery);
       let assigned = false;
       for (const rt of candidates) {
-        const res = this.schedule(rt, o.stationId, o.id, o.weightKg);
+        const res = this.schedule(rt, o.dropoff === 'BALCONY' ? `bal:${o.id}` : o.stationId, o.id, o.weightKg);
         if (res.ok) {
           o.droneId = rt.drone.id;
           o.t.assigned = this.time;
@@ -2076,10 +2159,62 @@ export class LocalSimEngine implements SimEngine {
     }
   }
 
+  /** 근접 회피를 쓰는 바람인지 */
+  private windy(): boolean {
+    return this.config.traffic.tacticalExtraM >= 0 && this.weather!.windMeanMs > 0.5;
+  }
+
+  /** 이 지점에서 수직으로 올라가는 기둥(최소 이격 + 여유 안)에 다른 드론이 떠 있는지 */
+  private columnBusy(rt: DroneRuntime, p: Vec3): boolean {
+    const r = this.config.traffic.minSeparationM + this.config.traffic.tacticalExtraM;
+    return this.runtimes.some((o) => {
+      if (o === rt || !o.mission || !this.flying(o)) return false;
+      const q = o.drone.position;
+      return q.z > p.z - 5 && Math.hypot(q.x - p.x, q.y - p.y) < r;
+    });
+  }
+
+  // ── 발코니 도크 ──
+
+  /** 이륙한 패드를 PAD_CLEAR_M 올라갈 때까지 잡고 있는 시간 (스텝, 가속 여유 1초) */
+  private get liftSteps(): number {
+    return Math.round((PAD_CLEAR_M / this.config.drone.climbRateMs + 1) / this.dt);
+  }
+
+  /**
+   * 착륙 지점을 떠난 뒤 그 지점을 계속 점유하는 시간 (스텝).
+   * 발코니는 벽에서 물러나 복귀 고도까지 올라갈 때까지 같은 벽면에 다른 드론이 내려오면 안 된다. 스테이션은 0.
+   */
+  private clearSteps(targetId: string, backAlt: number): number {
+    const b = this.balconyTargets.get(targetId);
+    if (!b) return 0;
+    const c = this.config.lastMile.balcony;
+    const retreat = Math.hypot(b.point.x - b.approach.x, b.point.y - b.approach.y) / c.retreatSpeedMs;
+    const climb = Math.max(0, backAlt - b.approach.z) / this.config.drone.climbRateMs;
+    // 가감속 여유 5초
+    return Math.round((retreat + climb + 5) / this.dt);
+  }
+
+  /** 이 높이 이상인 가장 낮은 경로 탐색 고도층 */
+  private layerAbove(z: number): number {
+    const pf = this.config.pathfinding;
+    return pf.minAltitudeM + Math.max(0, Math.ceil((z - pf.minAltitudeM) / pf.layerHeightM)) * pf.layerHeightM;
+  }
+
+  /** 진입점 바람(빌딩풍 포함 평균 × 돌풍 세기)이 기준을 넘는지 */
+  private balconyTooWindy(b: BalconyDock): boolean {
+    const sample = this.meanWindSampler();
+    if (!sample) return false;
+    const w = sample(b.approach);
+    return Math.hypot(w.x, w.y) * (1 + this.weather!.gustiness) > this.config.lastMile.balcony.maxWindMs;
+  }
+
   // ── 드론 스루: 공유 드론 지원·복귀 ──
 
   /** 패드 점유 키. 도크 패드는 출발·복귀 키(`도크#d번호`)와 같아야 도크 이동 착륙과 겹치지 않는다 */
   private targetPadKey(id: string, padIndex: number): string {
+    const bal = this.balconyTargets.get(id);
+    if (bal) return bal.facadeKey;
     return this.docks.has(id) ? `${id}#d${padIndex}` : `${id}#${padIndex}`;
   }
 
@@ -2311,7 +2446,8 @@ export class LocalSimEngine implements SimEngine {
     const dockId = rt.drone.homeDockId;
     const dPads = this.dockPads.get(dockId)!;
     const t = this.config.traffic;
-    const dwellSteps = Math.round(this.config.drone.stationDwellSec / this.dt);
+    const balcony = this.balconyTargets.get(stationId);
+    const dwellSteps = Math.round((balcony ? this.config.lastMile.balcony.dropSec : this.config.drone.stationDwellSec) / this.dt);
     // 도크 이동은 실을 화물이 없다: 패드로 옮기는 시간(1칸)만
     const loadSteps = ferry ? this.stepsPerSlot : Math.round(this.config.kitchen.loadSec / this.dt);
     const bay = this.docks.get(dockId)?.kind === 'THRU';
@@ -2320,7 +2456,13 @@ export class LocalSimEngine implements SimEngine {
     const maxDelay = this.useReservations ? t.maxDepartureDelaySec : 0;
     for (let s = 0; s <= maxDelay + 1e-9; s += t.delayStepSec) delaySlots.push(Math.round(s / t.slotSec));
     const cruise = this.config.altitude.cruiseM;
-    const alts: readonly (readonly [number, number])[] = this.useReservations ? t.altitudePairsM : [[cruise, cruise]];
+    let alts: readonly (readonly [number, number])[] = this.useReservations ? t.altitudePairsM : [[cruise, cruise]];
+    if (balcony) {
+      // 고층 발코니: 순항 고도가 진입 높이보다 (수직 여유만큼) 높아야 한다
+      const need = this.layerAbove(balcony.approach.z + this.config.pathfinding.verticalClearanceM);
+      const lifted = alts.map(([o, b]) => [Math.max(o, need), Math.max(b, need)] as const);
+      alts = lifted.filter((a, i) => lifted.findIndex((x) => x[0] === a[0] && x[1] === a[1]) === i);
+    }
 
     // 예측은 (도크 패드, 스테이션 패드, 고도) 로 정해지므로 모든 드론이 공유하고, 출발 지연과 무관하다
     const candidate = (alt: readonly [number, number], dp: number, padIndex: number) => {
@@ -2351,19 +2493,19 @@ export class LocalSimEngine implements SimEngine {
               continue;
             }
             const from = departStep + c.pred.outDescendStep;
-            const to = departStep + c.pred.returnStartStep;
+            const to = departStep + c.pred.returnStartStep + this.clearSteps(stationId, alt[1]) + this.liftSteps;
             if (this.padKeyOverlaps(this.targetPadKey(stationId, p), from, to)) continue;
             // 도크 패드: 출발 직전 1칸, 복귀 착륙 직후 1칸 동안 비어 있어야 한다
             const dkey = `${dockId}#d${dp}`;
             const done = departStep + c.pred.doneStep;
             const backDescend = departStep + c.pred.backDescendStep;
             const padFrom = departStep - (bay ? this.stepsPerSlot : Math.max(loadSteps, this.stepsPerSlot));
-            if (this.padKeyOverlaps(dkey, padFrom, departStep)) continue;
+            if (this.padKeyOverlaps(dkey, padFrom, departStep + this.liftSteps)) continue;
             if (this.padKeyOverlaps(dkey, backDescend, done + this.stepsPerSlot)) continue;
             if (this.useReservations && !this.table.isFree(rt.drone.id, departSlot, c.pred.footprint)) continue;
 
             this.commit(rt, c, departStep, departSlot, stationId, orderId, payloadKg, from, to, dkey, departStep - loadSteps, ferry);
-            this.addBusy(dkey, padFrom, departStep, rt.drone.id);
+            this.addBusy(dkey, padFrom, departStep + this.liftSteps, rt.drone.id);
             this.addBusy(dkey, backDescend, done + this.stepsPerSlot, rt.drone.id);
             this.trafficDelaySumSec += delay * t.slotSec;
             if (alt[0] !== cruise) this.altitudeShifted++;
@@ -2389,11 +2531,38 @@ export class LocalSimEngine implements SimEngine {
     const dockCenter = this.docks.get(dockId)!.position;
     const dockPad = this.dockPads.get(dockId)![dockPadIndex];
     const pad = this.pads.get(station.id)![padIndex];
-    const out = this.planAnchored(dockPad, dockCenter, pad, station.position, outAlt);
-    const back = this.planAnchored(pad, station.position, dockPad, dockCenter, backAlt);
+    const bal = this.balconyTargets.get(station.id);
+    // 발코니: 같은 벽면 기준점으로 한 번 계획한 경로를 진입점에 맞춰 쓴다
+    const anchor = bal ? bal.anchor : station.position;
+    const out = this.planAnchored(dockPad, dockCenter, pad, anchor, outAlt);
+    const back = this.planAnchored(pad, anchor, dockPad, dockCenter, backAlt);
     if (!out.ok || !back.ok) return null;
-    const outLegs: Leg[] = buildTripLegs(dockPad, pad, outAlt, out.path.slice(1, -1));
-    const backLegs: Leg[] = buildTripLegs(pad, dockPad, backAlt, back.path.slice(1, -1));
+    let outLegs: Leg[];
+    let backLegs: Leg[];
+    if (bal) {
+      const A = bal.approach;
+      const D = bal.point;
+      const top = { x: dockPad.x, y: dockPad.y, z: outAlt };
+      const overA = { x: A.x, y: A.y, z: outAlt };
+      const upA = { x: A.x, y: A.y, z: backAlt };
+      const overPad = { x: dockPad.x, y: dockPad.y, z: backAlt };
+      outLegs = [
+        { kind: 'TAKEOFF', waypoints: [clone(dockPad), top] },
+        { kind: 'CRUISE', waypoints: [clone(top), ...out.path.slice(1, -1).map(clone), overA] },
+        { kind: 'DESCEND', waypoints: [clone(overA), clone(A)] },
+        // 벽 쪽으로 천천히 다가가 도크 앞에 선다
+        { kind: 'DESCEND', waypoints: [clone(A), clone(D)], maxSpeedMs: this.config.lastMile.balcony.approachSpeedMs },
+      ];
+      backLegs = [
+        { kind: 'TAKEOFF', waypoints: [clone(D), clone(A)], maxSpeedMs: this.config.lastMile.balcony.retreatSpeedMs },
+        { kind: 'TAKEOFF', waypoints: [clone(A), upA] },
+        { kind: 'CRUISE', waypoints: [clone(upA), ...back.path.slice(1, -1).map(clone), overPad] },
+        { kind: 'DESCEND', waypoints: [clone(overPad), clone(dockPad)] },
+      ];
+    } else {
+      outLegs = buildTripLegs(dockPad, pad, outAlt, out.path.slice(1, -1));
+      backLegs = buildTripLegs(pad, dockPad, backAlt, back.path.slice(1, -1));
+    }
     const legs = { out: outLegs, back: backLegs, dwellSteps };
     let pred: MissionPrediction;
     try {
@@ -2471,6 +2640,8 @@ export class LocalSimEngine implements SimEngine {
     d.departAt = departStep * this.dt;
     d.orderId = orderId;
     d.ferryTo = ferry ? stationId : null;
+    const bal = this.balconyTargets.get(stationId);
+    d.dropoffLabel = bal ? `${this.map.buildings.find((b) => b.id === bal.buildingId)?.name ?? bal.buildingId} ${bal.floor}층` : null;
     // 화물은 적재를 시작할 때 싣는다
     d.payloadKg = 0;
     d.cruiseAltM = c.outAlt;

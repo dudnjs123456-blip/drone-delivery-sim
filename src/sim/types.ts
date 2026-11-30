@@ -144,6 +144,8 @@ export interface Drone {
   storeId: string | null;
   /** 다른 도크로 옮겨 가는 중이면 목적 도크 (가게 지원·복귀) */
   ferryTo: string | null;
+  /** 발코니 도크 배송 중이면 표시 이름 (예: 107동 23층) */
+  dropoffLabel: string | null;
   orderId: string | null;
   /** 현재 비행의 전체 웨이포인트 (이륙·순항·하강 포함) */
   path: Vec3[];
@@ -227,6 +229,25 @@ export type OrderStatus =
 
 export type DeliveryMode = 'DRONE' | 'RIDER';
 
+/** 문 앞 배송 방식: 스테이션 + 단지 배송원, 또는 가구 발코니 도크로 드론이 바로 */
+export type DropoffKind = 'STATION' | 'BALCONY';
+
+/** 가구 발코니 도크 */
+export interface BalconyDock {
+  buildingId: string;
+  floor: number;
+  /** 바닥 다각형의 몇 번째 변(벽면)에 붙어 있는지 */
+  side: number;
+  /** 도크 투입 지점 (벽 바로 바깥, 그 층 높이) */
+  point: Vec3;
+  /** 진입점: 같은 높이에서 벽으로부터 standoff 만큼 떨어진 곳. 여기까지 수직으로 내려와 벽 쪽으로 다가간다 */
+  approach: Vec3;
+  /** 같은 벽면 진입점들의 기준점 (경로 탐색 재사용용, 벽면 가운데 앞) */
+  anchor: Vec3;
+  /** 벽면 잠금 키: 같은 벽면은 한 번에 한 대만 */
+  facadeKey: string;
+}
+
 export interface Order {
   id: string;
   storeId: string;
@@ -238,6 +259,10 @@ export interface Order {
   droneId: string | null;
   /** 공유(지원) 드론이 배송했는지 */
   sharedDrone?: boolean;
+  /** 문 앞 배송 방식 (없으면 스테이션) */
+  dropoff?: DropoffKind;
+  /** 발코니 도크 배송이면 도크 */
+  balcony?: BalconyDock;
   /** 각 시점의 시뮬레이션 시각(s). 구간 시간은 이 값들의 차이로 계산한다 */
   t: {
     created: number;

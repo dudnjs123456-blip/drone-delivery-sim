@@ -129,6 +129,26 @@ export interface SimConfig {
     handoffSec: number;
     /** 같은 동으로 가는 주문을 한 번에 들고 가는 최대 수 */
     batchMax: number;
+    /** 가구 발코니 도크로 드론이 바로 가져다준다 */
+    balcony: {
+      /** 발코니 도크가 있는 가구 비율 0~1 (화면에서 바꿀 수 있다) */
+      share: number;
+      /** 이 층부터 도크를 단다 (저층은 사람·나무와 가깝다) */
+      minFloor: number;
+      /** 진입점과 벽 사이 거리 (m). 다른 건물과는 경로 탐색 여유(10m) 이상 떨어져야 한다 */
+      standoffM: number;
+      /** 도크 투입 지점과 벽 사이 (m): 발코니 밖으로 내민 받침대. 돌풍에 1~2m 밀려도 벽에 닿지 않게 */
+      wallOffsetM: number;
+      /** 벽 모서리에서 이만큼 안쪽에만 도크를 단다 (m) */
+      cornerMarginM: number;
+      /** 도크에 화물을 넣는 시간 (s) */
+      dropSec: number;
+      /** 진입점 → 도크 접근 속도, 도크 → 진입점 후퇴 속도 (m/s). 돌풍에 밀려도 벽 앞에서 멈출 수 있게 느리게 */
+      approachSpeedMs: number;
+      retreatSpeedMs: number;
+      /** 진입점 바람(돌풍 포함)이 이 값을 넘으면 스테이션 배송으로 돌린다 (m/s) */
+      maxWindMs: number;
+    };
   };
   traffic: {
     /** 드론 간 최소 이격 거리 (m). 예약 테이블 셀 크기로도 쓴다 */
@@ -293,6 +313,17 @@ export const defaultConfig: SimConfig = {
     floorHeightM: 3,
     handoffSec: 30,
     batchMax: 3,
+    balcony: {
+      share: 0.5,
+      minFloor: 4,
+      standoffM: 20,
+      wallOffsetM: 2.5,
+      cornerMarginM: 4,
+      dropSec: 20,
+      approachSpeedMs: 1,
+      retreatSpeedMs: 2,
+      maxWindMs: 7,
+    },
   },
   rider: {
     pickupWaitSec: 240,

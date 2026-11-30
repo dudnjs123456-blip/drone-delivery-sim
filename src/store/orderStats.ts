@@ -62,6 +62,8 @@ export interface DashboardStats {
   perHour: number | null;
   /** 드론 완료 주문의 구간별 평균 (s) */
   segAvg: Partial<Record<SegmentKey, number>>;
+  /** 드론 완료 주문의 문 앞 배송 방식별: 건수, 주문 → 문 앞 평균, 착륙(투입) → 문 앞 평균 (s) */
+  byDropoff: Record<'STATION' | 'BALCONY', { n: number; avgSec: number | null; lastSec: number | null }>;
   /** 드론 완료 주문의 배송 시간 분포: 5분 단위 칸 */
   histogram: { fromMin: number; count: number }[];
 }
@@ -77,6 +79,7 @@ export function computeDashboard(orders: readonly Order[], nowSec: number): Dash
   let riderAssigned = 0;
   const totals: number[] = [];
   let droneSum = 0;
+  const drop = { STATION: { n: 0, sum: 0, last: 0 }, BALCONY: { n: 0, sum: 0, last: 0 } };
   let riderSum = 0;
   const segSum: Partial<Record<SegmentKey, number>> = {};
   const segN: Partial<Record<SegmentKey, number>> = {};
@@ -97,6 +100,10 @@ export function computeDashboard(orders: readonly Order[], nowSec: number): Dash
     droneDelivered++;
     droneSum += total;
     droneTotals.push(total);
+    const dk = o.dropoff === 'BALCONY' ? 'BALCONY' : 'STATION';
+    drop[dk].n++;
+    drop[dk].sum += total;
+    if (o.t.landed !== undefined) drop[dk].last += o.t.delivered! - o.t.landed;
     for (const seg of ORDER_SEGMENTS) {
       const v = segmentSec(o, seg.key);
       if (v === null) continue;
@@ -105,6 +112,9 @@ export function computeDashboard(orders: readonly Order[], nowSec: number): Dash
     }
   }
   totals.sort((a, b) => a - b);
+  const byDropoff = Object.fromEntries(
+    (['STATION', 'BALCONY'] as const).map((k) => [k, { n: drop[k].n, avgSec: drop[k].n ? drop[k].sum / drop[k].n : null, lastSec: drop[k].n ? drop[k].last / drop[k].n : null }]),
+  ) as DashboardStats['byDropoff'];
   const segAvg: Partial<Record<SegmentKey, number>> = {};
   for (const k of Object.keys(segSum) as SegmentKey[]) segAvg[k] = segSum[k]! / segN[k]!;
   const histogram: { fromMin: number; count: number }[] = [];
@@ -129,6 +139,7 @@ export function computeDashboard(orders: readonly Order[], nowSec: number): Dash
     riderAvgSec: riderDelivered ? riderSum / riderDelivered : null,
     perHour: nowSec >= 60 ? delivered / (nowSec / 3600) : null,
     segAvg,
+    byDropoff,
     histogram,
   };
 }
@@ -184,6 +195,7 @@ export function ordersToCsv(orders: readonly Order[], map: MapData): string {
     '상태',
     '드론',
     '공유 드론',
+    '문 앞 방식',
     ...TIME_COLUMNS.map(([, ko]) => `${ko} 시각(s)`),
     ...ORDER_SEGMENTS.map((s) => `${s.label}(s)`),
     '총 배송 시간(s)',
@@ -199,6 +211,7 @@ export function ordersToCsv(orders: readonly Order[], map: MapData): string {
       STATUS_KO[o.status] ?? o.status,
       o.droneId ?? '',
       o.sharedDrone ? '예' : '',
+      o.mode === 'RIDER' ? '' : o.dropoff === 'BALCONY' ? `발코니 ${o.balcony?.floor ?? ''}층` : '스테이션',
       ...TIME_COLUMNS.map(([k]) => t[k]),
       ...ORDER_SEGMENTS.map((s) => (o.mode === 'RIDER' ? null : segmentSec(o, s.key))),
       o.t.delivered !== undefined ? o.t.delivered - o.t.created : null,

@@ -82,6 +82,11 @@ export interface FollowResult {
  *   → 지면 속도 = 대기 속도 + 바람.
  *   맞바람이면 지면 속도가 줄고, 바람이 갑자기 바뀌면(돌풍) 그만큼 밀렸다가 제어기가 되돌린다.
  */
+/** 착륙 지점에서 이 수평 거리 안이면 지점 높이를 바닥으로 본다 (옥상 패드) */
+const LANDING_FLOOR_RADIUS_M = 15;
+/** 그 아래로 살짝 처진 정도 (m) */
+const LANDING_DIP_M = 1;
+
 export function stepAlongPath(
   state: KinematicState,
   waypoints: readonly Vec3[],
@@ -132,7 +137,11 @@ export function stepAlongPath(
     const next = waypoints[i + 1];
     const outDir = unit(next.x - target.x, next.y - target.y, next.z - target.z);
     const cos = inDir.x * outDir.x + inDir.y * outDir.y + inDir.z * outDir.z;
-    const cornerSpeed = Math.min(segLimit, maxSpeedAlong(outDir, lim)) * Math.max(lim.minCornerSpeedRatio, (1 + cos) / 2);
+    // 꺾는 각 θ 를 가속도 a 로 돌면 바깥으로 약 v²·sin²(θ/2)/a 밀린다. 이것이 통과 반경 안에 들도록 속도를 줄인다
+    const half = Math.sqrt(Math.max(0, (1 - cos) / 2));
+    const turnLimit = half > 1e-6 ? Math.sqrt(lim.acceptRadius * lim.maxAccel) / half : Infinity;
+    const base = Math.min(segLimit, maxSpeedAlong(outDir, lim));
+    const cornerSpeed = Math.min(base * Math.max(lim.minCornerSpeedRatio, (1 + cos) / 2), Math.max(base * lim.minCornerSpeedRatio, turnLimit));
     vCorner = Math.sqrt(cornerSpeed * cornerSpeed + 2 * lim.brakeAccel * Math.max(0, d - lim.acceptRadius));
   }
 
@@ -141,7 +150,8 @@ export function stepAlongPath(
   if (windy) {
     stepWithWind(state, dir.x * speed, dir.y * speed, dir.z * speed, wind!, lim, dt);
     // 착지: 마지막 지점으로 내려갈 때는 그 높이(패드·옥상) 아래로 내려가지 않는다
-    if (isLast && dir.z < 0 && p.z < target.z) {
+    // (돌풍에 옆으로 밀려 패드 높이 아래로 살짝 내려간 경우도 막는다. 상승 시작처럼 한참 아래인 경우는 아니다)
+    if (isLast && p.z < target.z && (dir.z < 0 || (Math.hypot(tx, ty) < LANDING_FLOOR_RADIUS_M && target.z - p.z < LANDING_DIP_M))) {
       p.z = target.z;
       v.z = 0;
       if (state.air) state.air.z = 0;

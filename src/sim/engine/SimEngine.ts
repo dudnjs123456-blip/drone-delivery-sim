@@ -33,7 +33,9 @@ export type SimCommand =
   /** 조리·포장·운반 시간 배율 (1 = 실제, 0 = 즉시) */
   | { type: 'SET_FIRST_MILE_SCALE'; scale: number }
   /** 드론 운영 방식을 바꾸고 처음부터 다시 시작 */
-  | { type: 'SET_FLEET_MODE'; mode: FleetMode };
+  | { type: 'SET_FLEET_MODE'; mode: FleetMode }
+  /** 발코니 도크 보급률 0~1 (앞으로 들어오는 주문부터) */
+  | { type: 'SET_BALCONY_SHARE'; share: number };
 
 export type DispatchResult =
   | { ok: true; droneId?: string; orderId?: string; hazardId?: string; forecastId?: string }
@@ -114,6 +116,8 @@ export interface SimSnapshot {
   firstMileScale: number;
   fleetMode: FleetMode;
   fleet: FleetStats;
+  /** 발코니 도크: 보급률, 바람 때문에 스테이션으로 돌린 주문 수 */
+  balcony: { share: number; fallbacks: number };
   weather: WeatherSnapshot;
 }
 

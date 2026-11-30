@@ -32,6 +32,9 @@ export function FleetSection() {
   const shelf = useSimStore((s) => s.orders.shelfByDock);
   const requestFocus = useViewStore((s) => s.requestFocus);
   const cur = FLEET_MODES.find((m) => m.mode === mode)!;
+  const balcony = useSimStore((s) => s.balcony);
+  const setShare = useSimStore((s) => s.setBalconyShare);
+  const byDrop = useSimStore((s) => s.dashboard.byDropoff);
 
   return (
     <section>
@@ -108,6 +111,38 @@ export function FleetSection() {
           </div>
         </div>
       )}
+      <div className="mt-2 flex items-center justify-between">
+        <h2 className="text-xs font-bold text-slate-800">발코니 도크 보급률</h2>
+        <span className="text-[10px] text-slate-400">새 주문부터 적용</span>
+      </div>
+      <div className="mt-1 flex gap-1">
+        {[0, 0.25, 0.5, 0.75, 1].map((v) => (
+          <button
+            key={v}
+            onClick={() => setShare(v)}
+            className={`flex-1 rounded px-1 py-1 text-[11px] font-medium ${
+              Math.abs(balcony.share - v) < 1e-6 ? 'bg-amber-600 text-white' : 'bg-slate-100 text-slate-600 hover:bg-slate-200'
+            }`}
+          >
+            {v * 100}%
+          </button>
+        ))}
+      </div>
+      <p className="mt-1 text-[10px] leading-snug text-slate-500">
+        도크가 있는 가구({defaultConfig.lastMile.balcony.minFloor}층 이상)는 드론이 그 층 발코니 받침대로 바로 가져다준다. 진입점 바람이 돌풍 포함{' '}
+        {defaultConfig.lastMile.balcony.maxWindMs}m/s 를 넘으면 스테이션 배송으로 돌린다.
+      </p>
+      <div className="mt-1 grid grid-cols-3 gap-1 text-[10px] text-slate-500">
+        <div className="rounded bg-amber-50 px-1.5 py-1">
+          발코니 완료 <b className="font-mono text-slate-800">{byDrop.BALCONY.n}</b>
+        </div>
+        <div className="rounded bg-slate-50 px-1.5 py-1">
+          스테이션 완료 <b className="font-mono text-slate-800">{byDrop.STATION.n}</b>
+        </div>
+        <div className="rounded bg-slate-50 px-1.5 py-1">
+          바람 전환 <b className="font-mono text-slate-800">{balcony.fallbacks}</b>
+        </div>
+      </div>
     </section>
   );
 }

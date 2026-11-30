@@ -12,6 +12,8 @@ function engine(seed = 1) {
   e.load(defaultMap, defaultConfig, seed);
   // 가게 공정은 즉시로 (라스트 마일은 배율과 무관하게 실제 시간)
   e.dispatch({ type: 'SET_FIRST_MILE_SCALE', scale: 0 });
+  // 이 파일은 스테이션 → 문 앞(배송원)을 본다
+  e.dispatch({ type: 'SET_BALCONY_SHARE', share: 0 });
   return e;
 }
 const run = (e: LocalSimEngine, sec: number, each?: () => boolean | void) => {

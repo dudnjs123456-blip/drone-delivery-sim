@@ -244,6 +244,55 @@ const courierPhaseText: Record<string, string> = {
   BACK: '복귀',
 };
 
+/** 문 앞 배송 방식별 비교 (드론 완료 주문) */
+function DropoffCard() {
+  const d = useSimStore((s) => s.dashboard.byDropoff);
+  const rows = [
+    { key: 'BALCONY' as const, label: '발코니 도크 직배송', color: '#eda100' },
+    { key: 'STATION' as const, label: '스테이션 + 배송원', color: '#2a78d6' },
+  ];
+  const max = Math.max(1, ...rows.map((r) => d[r.key].avgSec ?? 0));
+  return (
+    <Card title="문 앞 배송 방식 비교">
+      {d.BALCONY.n + d.STATION.n === 0 ? (
+        <p className="text-[11px] text-slate-500">완료된 드론 주문이 없습니다.</p>
+      ) : (
+        <table className="w-full text-[11px]">
+          <thead>
+            <tr className="text-[10px] text-slate-400">
+              <th className="text-left font-normal">방식</th>
+              <th className="font-normal">완료</th>
+              <th className="font-normal">착륙·투입 → 문 앞</th>
+              <th className="text-left font-normal">주문 → 문 앞 평균</th>
+            </tr>
+          </thead>
+          <tbody>
+            {rows.map((r) => {
+              const v = d[r.key];
+              return (
+                <tr key={r.key} className="text-slate-700">
+                  <td className="py-0.5">
+                    <span className="mr-1 inline-block h-2 w-2 rounded-sm" style={{ background: r.color }} />
+                    {r.label}
+                  </td>
+                  <td className="text-center font-mono tabular-nums">{v.n}</td>
+                  <td className="text-center font-mono tabular-nums">{fmtMin(v.lastSec)}</td>
+                  <td>
+                    <div className="flex items-center gap-1">
+                      <div className="h-2 rounded-r" style={{ width: `${((v.avgSec ?? 0) / max) * 60}%`, background: r.color }} />
+                      <span className="font-mono tabular-nums">{fmtMin(v.avgSec)}</span>
+                    </div>
+                  </td>
+                </tr>
+              );
+            })}
+          </tbody>
+        </table>
+      )}
+    </Card>
+  );
+}
+
 function LastMileCard() {
   const stations = useSimStore((s) => s.stations);
   const couriers = useSimStore((s) => s.couriers);
@@ -317,6 +366,7 @@ export function DashboardPanel() {
       <ModeCard />
       <HistogramCard />
       <TrendCard />
+      <DropoffCard />
       <LastMileCard />
       <Card title="결과 내보내기">
         <button onClick={exportCsv} disabled={total === 0} className="w-full rounded-md bg-slate-800 py-1.5 text-xs font-medium text-white hover:bg-slate-700 disabled:opacity-40">

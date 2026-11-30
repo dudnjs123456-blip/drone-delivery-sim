@@ -65,7 +65,7 @@ export default function SimApp() {
     const bad = new Set(s.alerts.flatMap((a) => (a.type === 'SEPARATION_VIOLATION' ? a.droneIds : [])));
     return s.drones
       .filter((d) => d.phase !== 'IDLE' || d.departAt !== null)
-      .map((d) => `${d.id}|${d.departAt !== null ? (s.time >= d.departAt - defaultConfig.kitchen.loadSec ? 'LOADING' : 'READY') : d.phase}|${Math.round(d.battery * 100)}|${bad.has(d.id) ? 1 : 0}|${d.alert ?? ''}|${d.ferryTo ?? ''}`)
+      .map((d) => `${d.id}|${d.departAt !== null ? (s.time >= d.departAt - defaultConfig.kitchen.loadSec ? 'LOADING' : 'READY') : d.phase}|${Math.round(d.battery * 100)}|${bad.has(d.id) ? 1 : 0}|${d.alert ?? ''}|${d.ferryTo ?? ''}|${d.phase === 'LANDED' && d.dropoffLabel ? d.dropoffLabel : ''}`)
       .join(',');
   });
 
@@ -74,12 +74,12 @@ export default function SimApp() {
       .split(',')
       .filter(Boolean)
       .map((k) => {
-        const [id, phase, battery, bad, alert, ferryTo] = k.split('|') as [string, keyof typeof phaseLabel | 'READY' | 'LOADING', string, string, string, string];
+        const [id, phase, battery, bad, alert, ferryTo, balcony] = k.split('|') as [string, keyof typeof phaseLabel | 'READY' | 'LOADING', string, string, string, string, string];
         const ferry = ferryTo ? `🔁 ${dockShort(ferryTo)}${defaultMap.docks.find((x) => x.id === ferryTo)?.kind === 'THRU' ? ' 지원' : ' 복귀'}` : '';
         const violating = bad === '1';
         return {
           id: `drone:${id}`,
-          text: violating ? `⚠ ${id}` : alert ? `⚠ ${id} ${alert}` : ferry ? `${id} ${ferry}` : `${id} ${phase === 'READY' ? '출발 대기' : phase === 'LOADING' ? '📦 적재 중' : phaseLabel[phase]}`,
+          text: violating ? `⚠ ${id}` : alert ? `⚠ ${id} ${alert}` : balcony ? `${id} 📦 ${balcony} 발코니 투입` : ferry ? `${id} ${ferry}` : `${id} ${phase === 'READY' ? '출발 대기' : phase === 'LOADING' ? '📦 적재 중' : phaseLabel[phase]}`,
           sub: `${battery}%`,
           color: violating || phase === 'FAILED' ? '#dc2626' : alert ? '#c2410c' : phase === 'READY' ? '#b45309' : phase === 'LOADING' ? '#7c3aed' : phaseColor[phase],
           anchor: [0, -1000, 0],

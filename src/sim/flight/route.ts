@@ -14,6 +14,8 @@ export interface Leg {
   kind: LegKind;
   /** waypoints[0] 은 구간 시작점 */
   waypoints: Vec3[];
+  /** 이 구간의 수평 속도 상한 (m/s). 발코니 도크처럼 벽 가까이 천천히 다가갈 때 */
+  maxSpeedMs?: number;
 }
 
 export function buildTripLegs(from: Vec3, to: Vec3, cruiseZ: number, cruiseWaypoints: Vec3[] = []): Leg[] {

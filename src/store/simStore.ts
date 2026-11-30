@@ -60,6 +60,7 @@ export interface DroneView {
   role: DroneRole;
   storeId: string | null;
   ferryTo: string | null;
+  dropoffLabel: string | null;
   orderId: string | null;
   /** 엔진의 경로 배열 참조 (비행마다 새 배열이 된다) */
   path: readonly Vec3[];
@@ -184,6 +185,10 @@ interface SimUiState {
   firstMileScale: number;
   fleetMode: FleetMode;
   fleet: FleetStats;
+  /** 발코니 도크 보급률, 바람으로 스테이션 전환한 주문 수 */
+  balcony: { share: number; fallbacks: number };
+  /** 화면에 그릴 발코니 도크 (진행 중이거나 최근 2분 안에 완료) */
+  balconies: BalconyView[];
   scenario: ScenarioRun | null;
   toasts: Toast[];
   weather: WeatherSnapshot;
@@ -205,6 +210,7 @@ interface SimUiState {
   setFirstMileScale: (scale: number) => void;
   /** 운영 방식 변경 (처음부터 다시 시작) */
   setFleetMode: (mode: FleetMode) => void;
+  setBalconyShare: (share: number) => void;
   /** 원클릭 시나리오 시작. 띄운 드론 id 를 돌려준다 */
   runScenario: (presetId: string) => { ok: true; droneId: string } | { ok: false; text: string };
   dismissToast: (key: number) => void;
@@ -228,6 +234,7 @@ function readDrones(): DroneView[] {
     role: d.role,
     storeId: d.storeId,
     ferryTo: d.ferryTo,
+    dropoffLabel: d.dropoffLabel,
     orderId: d.orderId,
     path: d.path,
     pathIndex: d.pathIndex,
@@ -332,6 +339,30 @@ function nextHistory(prev: HistorySample[], time: number, drones: readonly { pha
   return next.length > HISTORY_MAX ? next.slice(-HISTORY_MAX) : next;
 }
 
+export interface BalconyView {
+  orderId: string;
+  point: Vec3;
+  /** 벽 바깥 법선 방향 (도크 받침대 방향) */
+  normal: { x: number; y: number };
+  floor: number;
+  done: boolean;
+}
+
+const BALCONY_KEEP_SEC = 120;
+
+function nextBalconies(prev: BalconyView[], orders: readonly Order[], time: number): BalconyView[] {
+  const out: BalconyView[] = [];
+  for (const o of orders) {
+    if (o.dropoff !== 'BALCONY' || !o.balcony || o.status === 'FAILED' || o.mode === 'RIDER') continue;
+    if (o.t.delivered !== undefined && time - o.t.delivered > BALCONY_KEEP_SEC) continue;
+    const b = o.balcony;
+    const l = Math.hypot(b.point.x - b.approach.x, b.point.y - b.approach.y) || 1;
+    out.push({ orderId: o.id, point: b.point, normal: { x: (b.approach.x - b.point.x) / l, y: (b.approach.y - b.point.y) / l }, floor: b.floor, done: o.status === 'DELIVERED' });
+  }
+  // 바뀐 게 없으면 같은 배열 (리렌더 방지)
+  return out.length === prev.length && out.every((v, i) => v.orderId === prev[i].orderId && v.done === prev[i].done) ? prev : out;
+}
+
 function summarizeOrders(orders: readonly Order[], dashboard: DashboardStats, dockOf: (storeId: string) => string = (id) => defaultMap.stores.find((st) => st.id === id)?.dockId ?? ''): OrderSummary {
   const byStatus: Partial<Record<OrderStatus, number>> = {};
   const shelfByDock: Record<string, number> = {};
@@ -386,6 +417,8 @@ export const useSimStore = create<SimUiState>((set, get) => ({
   firstMileScale: engine.getSnapshot().firstMileScale,
   fleetMode: engine.getSnapshot().fleetMode,
   fleet: { ...engine.getSnapshot().fleet },
+  balcony: { ...engine.getSnapshot().balcony },
+  balconies: [],
   scenario: null,
   toasts: [],
   weather: engine.getSnapshot().weather,
@@ -448,6 +481,10 @@ export const useSimStore = create<SimUiState>((set, get) => ({
   },
   setFirstMileScale: (scale) => {
     engine.dispatch({ type: 'SET_FIRST_MILE_SCALE', scale });
+    get().publish();
+  },
+  setBalconyShare: (share) => {
+    engine.dispatch({ type: 'SET_BALCONY_SHARE', share });
     get().publish();
   },
   setFleetMode: (mode) => {
@@ -546,6 +583,8 @@ export const useSimStore = create<SimUiState>((set, get) => ({
       })),
       firstMileScale: snap.firstMileScale,
       fleetMode: snap.fleetMode,
+      balcony: s.balcony.share === snap.balcony.share && s.balcony.fallbacks === snap.balcony.fallbacks ? s.balcony : { ...snap.balcony },
+      balconies: nextBalconies(s.balconies, snap.orders, snap.time),
       fleet: s.fleet.loansStarted === snap.fleet.loansStarted && s.fleet.loansDone === snap.fleet.loansDone && s.fleet.returnsDone === snap.fleet.returnsDone && s.fleet.sharedOrders === snap.fleet.sharedOrders ? s.fleet : { ...snap.fleet },
       toasts: nextToasts(s.toasts, s.hazardLog, snap.hazardLog),
       weather: { ...snap.weather, forecasts: [...snap.weather.forecasts] },

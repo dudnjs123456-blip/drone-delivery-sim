@@ -63,7 +63,9 @@ export function stepMission(
   if (pr.stage !== 'OUTBOUND' && pr.stage !== 'RETURN') return ev;
 
   const legs = pr.stage === 'OUTBOUND' ? m.out : m.back;
-  const res = stepAlongPath(kin, legs[pr.legIndex].waypoints, pr.wpIndex, lim, dt, windAt?.(kin.position));
+  const leg = legs[pr.legIndex];
+  const legLim = leg.maxSpeedMs !== undefined ? { ...lim, maxHorizSpeed: Math.min(lim.maxHorizSpeed, leg.maxSpeedMs) } : lim;
+  const res = stepAlongPath(kin, leg.waypoints, pr.wpIndex, legLim, dt, windAt?.(kin.position));
   pr.wpIndex = res.wpIndex;
   if (!res.done) return ev;
 

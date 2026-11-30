@@ -7,6 +7,13 @@ import { type MissionLegs, type MissionProgress, type WindSampler, isAirborneSta
 import type { Vec3 } from '../types';
 import type { Footprint, ReservationTable } from './reservationTable';
 
+/**
+ * 공중에 있는지: 비행 단계, 또는 지상보다 높은 곳에서 머무는 중 (발코니 도크 앞 투입).
+ * 스테이션 패드는 지상(z=0)이라 하역 중에는 공역을 쓰지 않는다.
+ */
+const inAir = (stage: MissionProgress['stage'], z: number) => isAirborneStage(stage) || (stage === 'DWELL' && z > AIR_DWELL_MIN_Z);
+const AIR_DWELL_MIN_Z = 1;
+
 export interface MissionPrediction {
   /** 출발 스텝 기준 상대 스텝 */
   landedStep: number;
@@ -75,7 +82,8 @@ export function predictRemaining(
     if (ev === 'LANDED') landedStep = step;
     if (ev === 'RETURN_START') returnStartStep = step;
     if (ev === 'LEG_CHANGE') {
-      if (pr.stage === 'OUTBOUND' && legs.out[pr.legIndex]?.kind === 'DESCEND') outDescendStep = step;
+      // 하강 구간이 여럿이면(발코니 진입) 첫 하강부터 착륙 지점을 점유한다
+      if (pr.stage === 'OUTBOUND' && legs.out[pr.legIndex]?.kind === 'DESCEND' && outDescendStep === null) outDescendStep = step;
       if (pr.stage === 'RETURN' && legs.back[pr.legIndex]?.kind === 'DESCEND') backDescendStep = step;
     }
     if (ev === 'ARRIVED_HOME') {
@@ -92,7 +100,7 @@ export function predictRemaining(
         doneStep: step,
       };
     }
-    if (isAirborneStage(pr.stage)) add(step);
+    if (inAir(pr.stage, kin.position.z)) add(step);
   }
   throw new Error('남은 임무 예측이 끝나지 않습니다');
 }
@@ -144,7 +152,7 @@ export function predictMission(
     if (ev === 'LANDED') landedStep = step;
     if (ev === 'RETURN_START') returnStartStep = step;
     if (ev === 'LEG_CHANGE') {
-      if (pr.stage === 'OUTBOUND' && m.out[pr.legIndex]?.kind === 'DESCEND') outDescendStep = step;
+      if (pr.stage === 'OUTBOUND' && m.out[pr.legIndex]?.kind === 'DESCEND' && outDescendStep < 0) outDescendStep = step;
       if (pr.stage === 'RETURN' && m.back[pr.legIndex]?.kind === 'DESCEND') backDescendStep = step;
     }
     if (ev === 'ARRIVED_HOME') {
@@ -161,7 +169,7 @@ export function predictMission(
         ),
       };
     }
-    if (isAirborneStage(pr.stage)) {
+    if (inAir(pr.stage, kin.position.z)) {
       airborneSteps++;
       const slot = Math.floor(step / stepsPerSlot);
       while (fp.length <= slot) fp.push(undefined as unknown as Set<number>);
