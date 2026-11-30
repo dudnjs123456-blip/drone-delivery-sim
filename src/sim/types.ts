@@ -16,6 +16,8 @@ export type Vec2Tuple = [number, number];
 export interface MapData {
   version: 1;
   name?: string;
+  /** 실제 지도 출처 표시 (예: © OpenStreetMap contributors (ODbL)) */
+  attribution?: string;
   /** ENU 원점의 위경도. 브이월드 등 실제 데이터로 교체할 때 변환 기준점 */
   origin: { lat: number; lon: number };
   bounds: { minX: number; minY: number; maxX: number; maxY: number };

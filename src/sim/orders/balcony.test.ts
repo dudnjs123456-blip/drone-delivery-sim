@@ -36,6 +36,8 @@ describe('발코니 도크 위치', () => {
         expect(d).not.toBeNull();
         expect(d!.floor).toBeGreaterThanOrEqual(bc.minFloor);
         expect(d!.floor).toBeLessThanOrEqual(floorsOf(defaultConfig, b));
+        // 고도 제한 안에서 닿는 층 (진입 높이 + 수직 여유 + 한 층 ≤ 150m)
+        expect(d!.approach.z + defaultConfig.pathfinding.verticalClearanceM + defaultConfig.pathfinding.layerHeightM).toBeLessThanOrEqual(defaultConfig.altitude.maxM);
         expect(d!.point.z).toBeCloseTo(balconyZ(defaultConfig, d!.floor));
         expect(d!.point.z).toBeLessThan(b.heightM);
         // 도크는 건물 밖, 벽에서 wallOffset, 진입점은 standoff

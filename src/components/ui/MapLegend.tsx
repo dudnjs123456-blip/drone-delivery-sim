@@ -38,6 +38,7 @@ export function MapLegend({ map }: { map: MapData }) {
           </li>
         ))}
       </ul>
+      {map.attribution && <p className="mt-1 text-[10px] text-slate-500">지도 데이터 {map.attribution}</p>}
       <p className="mt-2 border-t border-slate-200 pt-2 text-[11px] leading-relaxed text-slate-500">
         순항 고도 {defaultConfig.altitude.cruiseM}m · 고도 제한 {defaultConfig.altitude.maxM}m
         <br />

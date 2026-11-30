@@ -41,3 +41,6 @@ yarn-error.log*
 next-env.d.ts
 
 .vercel
+
+# OSM 원본 (npm run import-map 이 저장)
+/data-raw/

@@ -103,12 +103,40 @@
 
 한계: 사생활(창문 앞 카메라), 소음, 공동주택 관리규약, 받침대 설치 기준은 다루지 않습니다.
 
+## 실제 지도 가져오기 (OpenStreetMap)
+
+OSM(Overpass API) 건물·음식점·비행금지 시설을 받아 같은 형식의 지도(`src/data/maps/<id>.json`)로 바꿉니다.
+
+```bash
+npm run import-map -- --preset suseong --half 600   # 대구 수성못 주변 (기본 ±400m 에는 아파트가 없어 600m)
+npm run import-map -- --preset beomeo               # 대구 범어동
+npm run import-map -- --lat 37.50 --lon 127.03 --half 500 --id gangnam --name "강남역 주변"
+npm run import-map -- --input data-raw/suseong.osm.json --preset suseong --half 600   # 저장한 원본으로 다시 변환
+npm run import-map -- --list                        # 지도 목록 (* 활성)
+npm run import-map -- --use virtual                 # 가상 단지로 되돌리기
+```
+
+- 원본은 `data-raw/<id>.osm.json`(git 제외), 결과는 `src/data/maps/<id>.json`, 활성 지도는 `src/data/maps/index.ts` 에 기록합니다. `--no-activate` 면 변환만 합니다.
+- 쓸 지도는 `NEXT_PUBLIC_MAP` 환경 변수 → `ACTIVE_MAP_ID` → 가상 단지 순으로 정합니다. 테스트는 항상 가상 단지를 씁니다.
+- 변환 규칙
+  - 좌표: 중심 위경도를 원점으로 한 ENU(m)
+  - 건물: 닫힌 way와 multipolygon outer만 씁니다. 지하·20m² 미만·범위 밖은 빼고, 1m로 단순화합니다.
+  - 높이: `height` → `building:levels`×3m → 종류별 기본값
+  - 아파트: `building=apartments`, 또는 5층 이상 residential
+  - 도크 2곳: 격납고 3×3이 들어가는 상가 옥상(40m 이하) 중 음식점이 많고 아파트와 가까운 곳. 서로 150m 이상(안 되면 60m) 떨어뜨립니다.
+  - 가게 4곳: 도크 200m 안의 실제 음식점. 없으면 도크 건물 1층에 둡니다.
+  - 드론 스루: 가게 건물 옥상에 패드가 들어갈 때만 만들고, 안 들어가면 공용 도크를 씁니다.
+  - 스테이션 2곳: 아파트를 남북 2묶음으로 나누고, 건물에서 8m 이상 떨어진 빈 땅을 나선형으로 찾습니다.
+  - 비행금지구역: 변전소·군사 지역·헬기장
+- 대구 프리셋은 실제로는 대구공항(K2) 관제권 안이지만 지도에는 넣지 않았습니다(경고만 출력).
+- 지도 데이터 © OpenStreetMap contributors (ODbL)
+
 ## 실행
 
 ```bash
 npm install
 npm run dev        # http://localhost:3000
-npm test           # Vitest (142개)
+npm test           # Vitest (147개)
 npm run typecheck
 npm run lint
 ```

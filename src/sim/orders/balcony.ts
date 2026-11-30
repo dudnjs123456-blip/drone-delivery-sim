@@ -63,7 +63,9 @@ export function usableSides(map: MapData, cfg: SimConfig, b: Building, z: number
 /** 가구 하나를 골라 발코니 도크를 만든다. 도크를 달 수 없는 동(저층만 있음, 쓸 벽면 없음)이면 null */
 export function pickBalcony(map: MapData, cfg: SimConfig, b: Building, rng: Rng): BalconyDock | null {
   const c = cfg.lastMile.balcony;
-  const floors = floorsOf(cfg, b);
+  // 순항 고도가 진입 높이 + 수직 여유 위여야 하므로, 고도 제한(150m) 안에서 닿는 층까지만 도크를 단다
+  const reach = Math.floor((cfg.altitude.maxM - cfg.pathfinding.verticalClearanceM - cfg.pathfinding.layerHeightM - 1) / cfg.lastMile.floorHeightM) + 1;
+  const floors = Math.min(floorsOf(cfg, b), reach);
   if (floors < c.minFloor) return null;
   const floor = c.minFloor + rng.int(floors - c.minFloor + 1);
   const z = balconyZ(cfg, floor);

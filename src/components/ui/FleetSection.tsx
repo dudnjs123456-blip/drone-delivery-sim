@@ -72,7 +72,7 @@ export function FleetSection() {
             {kitchens.map((k) => {
               const st = defaultMap.stores.find((s) => s.id === k.storeId)!;
               const dock = defaultMap.docks.find((d) => d.id === k.dockId)!;
-              const own = drones.filter((d) => d.role === 'STORE' && d.baseDockId === k.dockId);
+              const own = drones.filter((d) => d.role === 'STORE' && d.storeId === k.storeId);
               const idle = own.filter((d) => d.phase === 'IDLE' && d.departAt === null && d.swapUntil === null).length;
               const help = drones.filter((d) => d.role === 'SHARED' && (d.homeDockId === k.dockId || d.ferryTo === k.dockId)).length;
               const waiting = shelf[k.dockId] ?? 0;

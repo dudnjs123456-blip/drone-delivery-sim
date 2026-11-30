@@ -37,9 +37,16 @@ export function setLabelAnchor(id: string, x: number, y: number, z: number) {
   else labelAnchors.set(id, new THREE.Vector3(x, y, z));
 }
 
+/** 이보다 건물이 많으면 건물 라벨을 줄인다 */
+export const MANY_BUILDINGS = 40;
+
 export function buildMapLabels(map: MapData): LabelSpec[] {
   const labels: LabelSpec[] = [];
+  // 실제 지도처럼 건물이 많으면 이름 있는 아파트와 도크 건물만 (라벨이 화면을 덮지 않게)
+  const dockBuildings = new Set(map.docks.map((d) => d.buildingId));
+  const many = map.buildings.length > MANY_BUILDINGS;
   for (const b of map.buildings) {
+    if (many && !dockBuildings.has(b.id) && !(b.kind === 'APARTMENT' && b.name)) continue;
     const [cx, cy] = polygonCentroid(b.footprint);
     labels.push({ id: b.id, text: b.name ?? b.id, sub: `${b.heightM}m`, anchor: enuToThree(cx, cy, b.heightM + 2) });
   }
