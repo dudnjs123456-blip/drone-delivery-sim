@@ -11,6 +11,8 @@ export const FLOOR_M = 3;
 export const APT_TILE = { w: 28, h: 24, cols: 8, rows: 8 };
 /** 상가 외벽: 넓은 창 6칸(4m) × 8층 */
 export const COM_TILE = { w: 24, h: 24, cols: 6, rows: 8 };
+/** 공장·창고: 한 장 24m × 24m */
+export const IND_TILE = { w: 24, h: 24, cols: 6, rows: 1 };
 
 let seed = 7;
 const rnd = () => {
@@ -126,6 +128,39 @@ function commercialFacade() {
   return { map: tex(base.c, w, h), emissive: tex(lit.c, w, h) };
 }
 
+/** 공장·창고: 세로 골함석 판넬, 띄엄띄엄 높은 창, 아래 셔터 */
+function industrialFacade() {
+  const W = 512;
+  const H = 512;
+  const base = canvas(W, H);
+  const lit = canvas(W, H);
+  const g = base.g;
+  g.fillStyle = '#b8c0c6';
+  g.fillRect(0, 0, W, H);
+  for (let x = 0; x < W; x += 8) {
+    g.fillStyle = x % 16 === 0 ? 'rgba(255,255,255,0.18)' : 'rgba(60,70,80,0.16)';
+    g.fillRect(x, 0, 4, H);
+  }
+  lit.g.fillStyle = '#000';
+  lit.g.fillRect(0, 0, W, H);
+  // 위쪽 띠창 (한 장 = 24m 폭, 24m 높이: 아래쪽 1/4 은 셔터가 있는 1층)
+  for (let k = 0; k < 6; k++) {
+    const x = k * (W / 6) + 12;
+    g.fillStyle = '#56697a';
+    g.fillRect(x, H * 0.12, W / 6 - 24, H * 0.08);
+    if (rnd() < 0.6) {
+      lit.g.fillStyle = '#e8f0ff';
+      lit.g.fillRect(x, H * 0.12, W / 6 - 24, H * 0.08);
+    }
+  }
+  g.fillStyle = '#7b858d';
+  g.fillRect(W * 0.1, H * 0.78, W * 0.22, H * 0.22);
+  g.fillRect(W * 0.6, H * 0.78, W * 0.22, H * 0.22);
+  g.fillStyle = '#d9a43b';
+  g.fillRect(0, H * 0.74, W, 6);
+  return { map: tex(base.c, 24, 24), emissive: tex(lit.c, 24, 24) };
+}
+
 /** 옥상: 회색 콘크리트에 얼룩과 이음줄 */
 function roof() {
   const { c, g } = canvas(256, 256);
@@ -192,10 +227,39 @@ function paving() {
   return tex(c, 4, 4);
 }
 
+/** 도심 바닥: 연회색 콘크리트, 줄눈과 얼룩 */
+function concrete() {
+  const { c, g } = canvas(512, 512);
+  g.fillStyle = '#a7a69f';
+  g.fillRect(0, 0, 512, 512);
+  for (let i = 0; i < 7000; i++) {
+    const v = 140 + Math.floor(rnd() * 50);
+    g.fillStyle = `rgba(${v},${v},${v - 6},0.25)`;
+    g.fillRect(rnd() * 512, rnd() * 512, 1 + rnd() * 3, 1 + rnd() * 3);
+  }
+  for (let i = 0; i < 18; i++) {
+    g.fillStyle = 'rgba(90,90,85,0.06)';
+    g.beginPath();
+    g.arc(rnd() * 512, rnd() * 512, 20 + rnd() * 60, 0, Math.PI * 2);
+    g.fill();
+  }
+  g.strokeStyle = 'rgba(110,108,100,0.35)';
+  g.lineWidth = 1.5;
+  for (let i = 0; i <= 512; i += 128) {
+    g.beginPath();
+    g.moveTo(i, 0);
+    g.lineTo(i, 512);
+    g.moveTo(0, i);
+    g.lineTo(512, i);
+    g.stroke();
+  }
+  return tex(c, 24, 24);
+}
+
 let cache: ReturnType<typeof make> | null = null;
 function make() {
   seed = 7;
-  return { apt: apartmentFacade(), com: commercialFacade(), roof: roof(), grass: grass(), asphalt: asphalt(), paving: paving() };
+  return { apt: apartmentFacade(), com: commercialFacade(), ind: industrialFacade(), roof: roof(), grass: grass(), asphalt: asphalt(), paving: paving(), concrete: concrete() };
 }
 
 /** 텍스처 묶음 (처음 부를 때 한 번 만든다) */

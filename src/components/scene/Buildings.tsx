@@ -12,7 +12,7 @@ import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js
 import type { Building } from '@/sim/types';
 import { EXTRUDE_TO_ENU_ROTATION } from '../coords';
 import { envState } from './SceneEnvironment';
-import { APT_TILE, COM_TILE, textures } from './textures';
+import { APT_TILE, COM_TILE, IND_TILE, textures } from './textures';
 
 function hash(s: string) {
   let h = 2166136261;
@@ -42,6 +42,9 @@ function splitGroups(g: THREE.BufferGeometry): [THREE.BufferGeometry, THREE.Buff
 function tint(b: Building): THREE.Color {
   const r = hash(b.id);
   if (b.kind === 'APARTMENT') return new THREE.Color().setHSL(0.09 + r * 0.06, 0.08 + r * 0.1, 0.9 + r * 0.08);
+  if (b.kind === 'INDUSTRIAL') return new THREE.Color(['#d4dade', '#c3ccd4', '#d9d4c8', '#b9c7cf', '#cfd8cf'][Math.floor(r * 5)]);
+  // 높은 오피스는 유리 느낌으로 푸르게
+  if (b.heightM > 45) return new THREE.Color(['#aebfcf', '#b7c4cc', '#9fb3c4', '#c4ccd2'][Math.floor(r * 4)]);
   const palette = ['#e6dccb', '#cfcac3', '#d9b9a0', '#c7ced3', '#e3d6bf', '#b9aea2'];
   return new THREE.Color(palette[Math.floor(r * palette.length)]);
 }
@@ -57,7 +60,10 @@ function colorize(g: THREE.BufferGeometry, col: THREE.Color) {
   g.setAttribute('color', new THREE.BufferAttribute(arr, 3));
 }
 
-function BuildingGroup({ buildings, apt }: { buildings: Building[]; apt: boolean }) {
+type Kind = 'apt' | 'com' | 'ind';
+
+function BuildingGroup({ buildings, kind }: { buildings: Building[]; kind: Kind }) {
+  const apt = kind === 'apt';
   const { walls, roofs, edges, wallMat, roofMat } = useMemo(() => {
     const t = textures();
     const wallParts: THREE.BufferGeometry[] = [];
@@ -89,8 +95,8 @@ function BuildingGroup({ buildings, apt }: { buildings: Building[]; apt: boolean
     const edges = new THREE.BufferGeometry();
     edges.setAttribute('position', new THREE.Float32BufferAttribute(pts, 3));
     // 옆면 UV = (벽 방향 m, 1 - 높이 m): 높이가 위로 갈수록 텍스처도 위로 가게 v 를 뒤집고 층 경계에 맞춘다
-    const tile = apt ? APT_TILE : COM_TILE;
-    const facade = apt ? t.apt : t.com;
+    const tile = kind === 'apt' ? APT_TILE : kind === 'ind' ? IND_TILE : COM_TILE;
+    const facade = t[kind];
     const map = facade.map.clone();
     const em = facade.emissive.clone();
     for (const x of [map, em]) {
@@ -101,13 +107,13 @@ function BuildingGroup({ buildings, apt }: { buildings: Building[]; apt: boolean
     const wallMat = new THREE.MeshStandardMaterial({ map, emissiveMap: em, emissive: new THREE.Color('#ffffff'), emissiveIntensity: 0, vertexColors: true, roughness: 0.82, metalness: 0.05 });
     const roofMat = new THREE.MeshStandardMaterial({ map: t.roof, vertexColors: true, roughness: 0.95 });
     return { walls, roofs, edges, wallMat, roofMat };
-  }, [buildings, apt]);
+  }, [buildings, kind]);
 
   const wallRef = useRef<THREE.Mesh>(null);
   useFrame(() => {
     // 해 질 무렵부터 창에 불이 켜진다 (상가는 조금 더 밝게)
     const m = wallRef.current?.material as THREE.MeshStandardMaterial | undefined;
-    if (m) m.emissiveIntensity = envState.night * (apt ? 1.1 : 1.4);
+    if (m) m.emissiveIntensity = envState.night * (apt ? 1.1 : kind === 'ind' ? 0.6 : 1.4);
   });
 
   if (!walls || !roofs) return null;
@@ -123,11 +129,15 @@ function BuildingGroup({ buildings, apt }: { buildings: Building[]; apt: boolean
 }
 
 export function Buildings({ buildings }: { buildings: Building[] }) {
-  const [apts, others] = useMemo(() => [buildings.filter((b) => b.kind === 'APARTMENT'), buildings.filter((b) => b.kind !== 'APARTMENT')], [buildings]);
+  const [apts, coms, inds] = useMemo(
+    () => [buildings.filter((b) => b.kind === 'APARTMENT'), buildings.filter((b) => b.kind === 'COMMERCIAL'), buildings.filter((b) => b.kind === 'INDUSTRIAL')],
+    [buildings],
+  );
   return (
     <>
-      <BuildingGroup buildings={apts} apt />
-      <BuildingGroup buildings={others} apt={false} />
+      <BuildingGroup buildings={apts} kind="apt" />
+      <BuildingGroup buildings={coms} kind="com" />
+      <BuildingGroup buildings={inds} kind="ind" />
     </>
   );
 }

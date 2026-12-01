@@ -22,6 +22,8 @@ export interface MapData {
   roads?: MapRoad[];
   areas?: MapArea[];
   trees?: Vec2Tuple[];
+  /** 불러올 때 빈 블록에 도심·산업 건물을 자동 배치한다 (cityFill) */
+  fillCity?: { seed?: number; maxBuildings?: number };
   /** ENU 원점의 위경도. 브이월드 등 실제 데이터로 교체할 때 변환 기준점 */
   origin: { lat: number; lon: number };
   bounds: { minX: number; minY: number; maxX: number; maxY: number };
@@ -32,7 +34,7 @@ export interface MapData {
   noFlyZones: NoFlyZone[];
 }
 
-export type BuildingKind = 'APARTMENT' | 'COMMERCIAL';
+export type BuildingKind = 'APARTMENT' | 'COMMERCIAL' | 'INDUSTRIAL';
 
 /** 도로 (중심선, 폭) — 화면 장식 */
 export interface MapRoad {
@@ -55,6 +57,8 @@ export interface Building {
   footprint: Vec2Tuple[];
   /** 지면(z=0)부터 옥상까지 높이 */
   heightM: number;
+  /** 도심 자동 배치로 만든 건물 (실제 데이터에 없던 건물, 비행 판정에는 포함) */
+  generated?: boolean;
 }
 
 /** 음식이 출발하는 가게 */

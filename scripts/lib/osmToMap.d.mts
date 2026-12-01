@@ -21,4 +21,4 @@ export interface OsmReport {
   trees: number;
   warnings: string[];
 }
-export function osmToMap(osm: { elements: unknown[] }, opt: { lat: number; lon: number; halfSizeM: number; name?: string }): { map: unknown; report: OsmReport };
+export function osmToMap(osm: { elements: unknown[] }, opt: { lat: number; lon: number; halfSizeM: number; name?: string; fill?: boolean }): { map: unknown; report: OsmReport };

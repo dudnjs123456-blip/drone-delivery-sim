@@ -11,11 +11,16 @@ export function MapLegend({ map }: { map: MapData }) {
   const hubNote = mode === 'THRU_SHARED' ? ' (공유 드론 기지)' : mode === 'THRU' ? ' (미사용)' : '';
   const apts = map.buildings.filter((b) => b.kind === 'APARTMENT');
   const coms = map.buildings.filter((b) => b.kind === 'COMMERCIAL');
+  const inds = map.buildings.filter((b) => b.kind === 'INDUSTRIAL');
+  const gen = map.buildings.filter((b) => b.generated);
+  const tallGen = gen.filter((b) => b.heightM > defaultConfig.altitude.cruiseM).length;
   const tallest = Math.max(...apts.map((b) => b.heightM));
 
   const items = [
     { color: '#8b95a1', label: `아파트 ${apts.length}개 동 (최고 ${tallest}m)` },
-    { color: palette.commercialWall, label: `상가 ${coms.length}개` },
+    { color: palette.commercialWall, label: `상가·오피스 ${coms.length}동` },
+    ...(inds.length ? [{ color: '#b8c0c6', label: `공장·창고 ${inds.length}동` }] : []),
+    ...(gen.length ? [{ color: '#9fb3c4', label: `자동 배치 ${gen.length}동 (순항 고도보다 높은 ${tallGen}동)` }] : []),
     { color: palette.store, label: `가게 ${map.stores.length}곳` },
     { color: palette.dock, label: `공용 도크 ${map.docks.filter((d) => d.kind !== 'THRU').length}곳${hubNote}` },
     ...(thru ? [{ color: palette.thru, label: `가게 드론 스루 도크 ${thru}곳` }] : []),

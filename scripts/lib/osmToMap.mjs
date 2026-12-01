@@ -570,6 +570,8 @@ export function osmToMap(osm, opt) {
     roads: decor.roads,
     areas: decor.areas,
     trees: decor.trees,
+    // 불러올 때 빈 블록에 도심·산업 건물을 자동 배치 (OSM 에 건물이 적은 지역 보완, 비행 판정에 포함)
+    ...(opt.fill === false ? {} : { fillCity: { seed: 20261130, maxBuildings: 400 } }),
   };
   const report = {
     buildings: buildings.length,

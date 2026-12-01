@@ -8,6 +8,7 @@
  *   npm run import-map -- --list
  *   npm run import-map -- --use virtual        (가상 단지로 되돌리기)
  *   --no-activate : 변환만 하고 활성 지도는 그대로
+ *   --no-fill     : 빈 블록 도심·산업 건물 자동 배치를 끈다
  */
 import { existsSync, mkdirSync, readFileSync, readdirSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
@@ -26,7 +27,7 @@ function parseArgs(argv) {
     const k = argv[i];
     if (!k.startsWith('--')) continue;
     const key = k.slice(2);
-    if (['list', 'no-activate'].includes(key)) a[key] = true;
+    if (['list', 'no-activate', 'no-fill'].includes(key)) a[key] = true;
     else a[key] = argv[++i];
   }
   return a;
@@ -124,7 +125,7 @@ async function main() {
     console.log(`원본 저장: ${raw} (요소 ${osm.elements?.length ?? 0}개)`);
   }
 
-  const { map, report } = osmToMap(osm, { lat, lon, halfSizeM: half, name });
+  const { map, report } = osmToMap(osm, { lat, lon, halfSizeM: half, name, fill: !a['no-fill'] });
   writeFileSync(join(MAPS_DIR, `${id}.json`), JSON.stringify(map, null, 1) + '\n');
   const active = a['no-activate'] ? currentActive() : id;
   writeIndex(active);
