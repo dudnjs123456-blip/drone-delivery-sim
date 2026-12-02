@@ -62,6 +62,7 @@ export interface DroneView {
   storeId: string | null;
   ferryTo: string | null;
   dropoffLabel: string | null;
+  grounded: boolean;
   orderId: string | null;
   /** 엔진의 경로 배열 참조 (비행마다 새 배열이 된다) */
   path: readonly Vec3[];
@@ -192,6 +193,15 @@ interface SimUiState {
   balconies: BalconyView[];
   /** 사고·위반 기록 (원인 분류 포함) */
   incidents: readonly Incident[];
+  /** 배달앱 연동, 관제 운항 중지, 운용 드론 수 */
+  platform: { on: boolean; peakPerMin: number; startHour: number; ratePerMin: number; received: number };
+  opsSuspended: boolean;
+  fleetSize: number;
+  setPlatformFeed: (p: { on: boolean; peakPerMin?: number; startHour?: number }) => void;
+  setFleetSize: (n: number) => void;
+  setOpsSuspend: (on: boolean) => void;
+  droneCommand: (droneId: string, action: 'HOLD' | 'RESUME' | 'RTH' | 'GROUND' | 'UNGROUND') => void;
+  orderCommand: (orderId: string, action: 'PRIORITY' | 'TO_RIDER') => void;
   scenario: ScenarioRun | null;
   toasts: Toast[];
   weather: WeatherSnapshot;
@@ -240,6 +250,7 @@ function readDrones(): DroneView[] {
     storeId: d.storeId,
     ferryTo: d.ferryTo,
     dropoffLabel: d.dropoffLabel,
+    grounded: d.grounded,
     orderId: d.orderId,
     path: d.path,
     pathIndex: d.pathIndex,
@@ -427,6 +438,33 @@ export const useSimStore = create<SimUiState>((set, get) => ({
   balcony: { ...engine.getSnapshot().balcony },
   balconies: [],
   incidents: [],
+  platform: { ...engine.getSnapshot().platform },
+  opsSuspended: false,
+  fleetSize: engine.getSnapshot().fleetSize,
+  setPlatformFeed: (p) => {
+    engine.dispatch({ type: 'SET_PLATFORM_FEED', ...p });
+    get().publish();
+  },
+  setFleetSize: (size) => {
+    engine.dispatch({ type: 'SET_FLEET_SIZE', size });
+    runner.reset();
+    set({ message: null, history: [], scenario: null });
+    get().publish();
+  },
+  setOpsSuspend: (on) => {
+    engine.dispatch({ type: 'SET_OPS_SUSPEND', on });
+    get().publish();
+  },
+  droneCommand: (droneId, action) => {
+    const r = engine.dispatch({ type: 'DRONE_COMMAND', droneId, action });
+    set({ message: r.ok ? null : { text: r.reason, ok: false } });
+    get().publish();
+  },
+  orderCommand: (orderId, action) => {
+    const r = engine.dispatch({ type: 'ORDER_COMMAND', orderId, action });
+    set({ message: r.ok ? null : { text: r.reason, ok: false } });
+    get().publish();
+  },
   scenario: null,
   toasts: [],
   weather: engine.getSnapshot().weather,
@@ -597,6 +635,9 @@ export const useSimStore = create<SimUiState>((set, get) => ({
       })),
       firstMileScale: snap.firstMileScale,
       fleetMode: snap.fleetMode,
+      platform: { ...snap.platform },
+      opsSuspended: snap.opsSuspended,
+      fleetSize: snap.fleetSize,
       balcony: s.balcony.share === snap.balcony.share && s.balcony.fallbacks === snap.balcony.fallbacks ? s.balcony : { ...snap.balcony },
       balconies: nextBalconies(s.balconies, snap.orders, snap.time),
       // 새 기록이 생기거나 진행 중인 위반의 거리·끝 시각이 바뀌면 새 배열

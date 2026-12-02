@@ -31,6 +31,9 @@ interface ViewState {
   /** 화면 시각: 시뮬레이션 0초 때 시각(시, 0~24)과 시뮬레이션 시간만큼 흐르는지 */
   clock: { startHour: number; flowing: boolean };
   setClock: (c: Partial<{ startHour: number; flowing: boolean }>) => void;
+  /** 관제 센터 화면 */
+  controlOpen: boolean;
+  setControlOpen: (v: boolean) => void;
   /** 그래픽 품질 (그림자·나무·효과) */
   quality: 'high' | 'medium' | 'low';
   setQuality: (q: 'high' | 'medium' | 'low') => void;
@@ -90,6 +93,8 @@ export const useViewStore = create<ViewState>((set) => ({
   setDirector: (director) => set({ director }),
   clock: { startHour: 13, flowing: true },
   setClock: (c) => set((s) => ({ clock: { ...s.clock, ...c } })),
+  controlOpen: false,
+  setControlOpen: (controlOpen) => set({ controlOpen }),
   quality: 'high',
   setQuality: (quality) => set({ quality }),
   pickedHousehold: null,

@@ -169,6 +169,8 @@ export interface Drone {
   ferryTo: string | null;
   /** 발코니 도크 배송 중이면 표시 이름 (예: 107동 23층) */
   dropoffLabel: string | null;
+  /** 관제에서 정비 입고: 새 임무를 받지 않는다 */
+  grounded: boolean;
   orderId: string | null;
   /** 현재 비행의 전체 웨이포인트 (이륙·순항·하강 포함) */
   path: Vec3[];
@@ -288,6 +290,12 @@ export interface Order {
   balcony?: BalconyDock;
   /** 주문한 집 */
   household?: { id: string; floor: number; unit: number; label: string; hasDock: boolean };
+  /** 배달앱(가정)에서 들어온 주문 */
+  platform?: { app: string; orderNo: string; items: string; amountWon: number; promisedAt: number };
+  /** 관제에서 우선 배송 지정 */
+  priority?: boolean;
+  /** 관제에서 라이더로 넘기기로 함 (음식이 준비되면 넘긴다) */
+  forceRider?: boolean;
   /** 각 시점의 시뮬레이션 시각(s). 구간 시간은 이 값들의 차이로 계산한다 */
   t: {
     created: number;

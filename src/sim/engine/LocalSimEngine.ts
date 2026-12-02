@@ -44,6 +44,7 @@ import { activeDocks, dockLaunchPads, dockParking, stationPads, storeDockId } fr
 import { type KitchenState, type RunnerState, kitchenProfile } from '../orders/firstMile';
 import { type CourierState, type StationQueueState, courierPath, floorsOf, inBuildingSec, takeBatch, walkSec } from '../orders/lastMile';
 import { findHousehold, hasDock, householdsOf } from '../orders/households';
+import { demandFactor, makePlatformInfo } from '../orders/platform';
 import { distanceToPolygon } from '../pathfinding/obstacles';
 import { type PlanResult, PathPlanner } from '../pathfinding/planner';
 import { type MissionPrediction, predictMission, predictRemaining } from '../traffic/predict';
@@ -119,7 +120,7 @@ const PRUNE_EVERY_SEC = 30;
 /** 침입기가 지도 밖으로 이만큼 벗어나면 사라진 것으로 본다 (m) */
 const INTRUDER_EXIT_MARGIN_M = 300;
 
-type HoldReason = 'INTRUDER' | 'OBSTACLE' | 'LINK' | 'STATION' | 'TRAFFIC';
+type HoldReason = 'INTRUDER' | 'OBSTACLE' | 'LINK' | 'STATION' | 'TRAFFIC' | 'OPERATOR';
 
 /** 추락 원인 분석에 쓰는 정보 */
 type CrashDetail =
@@ -231,6 +232,7 @@ const holdLabel: Record<HoldReason, string> = {
   LINK: '대기: 통신두절',
   STATION: '대기: 스테이션 폐쇄',
   TRAFFIC: '대기: 근접 드론 양보',
+  OPERATOR: '대기: 관제 지시',
 };
 
 export class LocalSimEngine implements SimEngine {
@@ -312,6 +314,12 @@ export class LocalSimEngine implements SimEngine {
   /** 발코니 도크 추첨용 (다른 무작위 흐름에 영향을 주지 않게 따로) */
   private bRng = new Rng(1);
   private balconyFallbacks = 0;
+  /** 배달앱 연동 주문 유입 (설정은 초기화해도 유지) */
+  private feed = { on: false, peakPerMin: 5, startHour: 12, nextStep: 0, received: 0 };
+  private feedRng = new Rng(1);
+  private opsSuspended = false;
+  /** 운용 드론 수 (초기화해도 유지, 없으면 설정값) */
+  private fleetSize: number | undefined;
   /** 사고·위반 기록 */
   private incidents: Incident[] = [];
   private incidentSeq = 0;
@@ -391,6 +399,10 @@ export class LocalSimEngine implements SimEngine {
     this.balconyFallbacks = 0;
     this.incidents = [];
     this.incidentSeq = 0;
+    this.feedRng = new Rng(seed * 6007 + 3);
+    this.feed.received = 0;
+    this.feed.nextStep = 0;
+    this.opsSuspended = false;
     this.pairIncident.clear();
     this.discoveredAt.clear();
     this.orders = [];
@@ -470,23 +482,49 @@ export class LocalSimEngine implements SimEngine {
     this.runtimes = [];
     // 배치: HUB 는 공용 도크에 돌아가며, 드론 스루는 가게 전속을 먼저, 그다음 공유 드론을 공용 도크에
     const plan: { dock: Dock; role: DroneRole; storeId: string | null }[] = [];
+    // 운용 대수: HUB 는 그대로, 드론 스루는 가게 전속 기본 대수를 채우고 나머지를 공유(THRU_SHARED) 또는 가게에 돌아가며(THRU)
+    const perStore = map.stores.map((st) => config.fleet.perStore[st.id] ?? config.fleet.perStoreDefault);
+    const baseSize = mode === 'HUB' ? config.fleet.droneCount : perStore.reduce((a, b) => a + b, 0) + (mode === 'THRU_SHARED' ? config.fleet.sharedCount : 0);
+    const size = Math.max(1, Math.round(this.fleetSize ?? baseSize));
     if (mode === 'HUB') {
-      for (let i = 0; i < config.fleet.droneCount; i++) plan.push({ dock: hubs[i % hubs.length], role: 'HUB', storeId: null });
+      for (let i = 0; i < size; i++) plan.push({ dock: hubs[i % hubs.length], role: 'HUB', storeId: null });
     } else {
-      for (const st of map.stores) {
-        const dock = this.docks.get(storeDockId(map, st.id, mode))!;
-        const n = config.fleet.perStore[st.id] ?? config.fleet.perStoreDefault;
-        for (let i = 0; i < n; i++) plan.push({ dock, role: 'STORE', storeId: st.id });
+      const counts = [...perStore];
+      let total = counts.reduce((a, b) => a + b, 0);
+      // 대수가 적으면 많은 가게부터 줄이고, THRU 에서 많으면 가게에 돌아가며 더한다
+      for (let k = 0; total > size && k < 1000; k++) {
+        const i = counts.indexOf(Math.max(...counts));
+        if (counts[i] <= 1) break;
+        counts[i]--;
+        total--;
       }
+      for (let k = 0; mode === 'THRU' && total < size; k++) {
+        counts[k % counts.length]++;
+        total++;
+      }
+      map.stores.forEach((st, si) => {
+        const dock = this.docks.get(storeDockId(map, st.id, mode))!;
+        for (let i = 0; i < counts[si]; i++) plan.push({ dock, role: 'STORE', storeId: st.id });
+      });
       if (mode === 'THRU_SHARED') {
-        for (let i = 0; i < config.fleet.sharedCount; i++) plan.push({ dock: hubs[i % hubs.length], role: 'SHARED', storeId: null });
+        // 공유 드론은 남은 격납고 칸이 많은 공용 도크부터
+        const free = new Map(hubs.map((h) => [h.id, (slotsByDock.get(h.id)?.length ?? 0) - plan.filter((p) => p.dock.id === h.id).length]));
+        for (let i = 0; i < size - total; i++) {
+          const h = [...hubs].sort((x, y) => free.get(y.id)! - free.get(x.id)!)[0];
+          free.set(h.id, free.get(h.id)! - 1);
+          plan.push({ dock: h, role: 'SHARED', storeId: null });
+        }
       }
     }
     for (let i = 0; i < plan.length; i++) {
       const { dock, role, storeId } = plan[i];
       const n = used.get(dock.id) ?? 0;
       const slots = slotsByDock.get(dock.id)!;
-      if (n >= slots.length) throw new Error(`도크 ${dock.id} 의 격납고(${slots.length}칸)보다 드론이 많습니다`);
+      if (n >= slots.length) {
+        // 격납고가 모자라면 그 드론은 배치하지 않는다 (운용 대수가 줄어든다)
+        this.log('warn', `${dock.name ?? dock.id} 격납고(${slots.length}칸)가 모자라 드론 1대를 배치하지 못했습니다`);
+        continue;
+      }
       used.set(dock.id, n + 1);
       const slot = slots[n];
       const drone: Drone = {
@@ -503,6 +541,7 @@ export class LocalSimEngine implements SimEngine {
         storeId,
         ferryTo: null,
         dropoffLabel: null,
+        grounded: false,
         orderId: null,
         path: [],
         pathIndex: 0,
@@ -555,6 +594,9 @@ export class LocalSimEngine implements SimEngine {
       fleet: this.fleetStats,
       balcony: { share: this.balconyShare, fallbacks: 0 },
       incidents: this.incidents,
+      platform: this.platformSnapshot(),
+      opsSuspended: false,
+      fleetSize: 0,
       weather: this.weatherSnapshot(),
     };
     this.updateZones(true);
@@ -581,6 +623,9 @@ export class LocalSimEngine implements SimEngine {
     s.fleet = this.fleetStats;
     s.balcony = { share: this.balconyShare!, fallbacks: this.balconyFallbacks };
     s.incidents = this.incidents;
+    s.platform = this.platformSnapshot();
+    s.opsSuspended = this.opsSuspended;
+    s.fleetSize = this.runtimes.length;
     s.weather = this.weatherSnapshot();
     s.wind = this.wind;
     return s;
@@ -620,6 +665,26 @@ export class LocalSimEngine implements SimEngine {
         // 드론 배치가 바뀌므로 처음부터 다시 시작한다
         this.fleetMode = cmd.mode;
         this.reset();
+        return { ok: true };
+      case 'SET_PLATFORM_FEED': {
+        const was = this.feed.on;
+        this.feed.on = cmd.on;
+        if (cmd.peakPerMin !== undefined) this.feed.peakPerMin = Math.max(0.1, cmd.peakPerMin);
+        if (cmd.startHour !== undefined) this.feed.startHour = cmd.startHour;
+        if (cmd.on && !was) this.feed.nextStep = this.stepCount + this.feedArrivalSteps();
+        return { ok: true };
+      }
+      case 'SET_FLEET_SIZE':
+        this.fleetSize = Math.max(1, Math.min(60, Math.round(cmd.size)));
+        this.reset();
+        return { ok: true };
+      case 'DRONE_COMMAND':
+        return this.droneCommand(cmd.droneId, cmd.action);
+      case 'ORDER_COMMAND':
+        return this.orderCommand(cmd.orderId, cmd.action);
+      case 'SET_OPS_SUSPEND':
+        this.opsSuspended = cmd.on;
+        this.log(cmd.on ? 'warn' : 'good', cmd.on ? '관제: 전체 운항 중지 (새 출발 없음)' : '관제: 운항 재개');
         return { ok: true };
       case 'SET_BALCONY_SHARE':
         // 앞으로 들어오는 주문부터 적용
@@ -661,6 +726,10 @@ export class LocalSimEngine implements SimEngine {
     this.processRiders(step);
     this.processCouriers(step);
 
+    if (this.feed.on && step >= this.feed.nextStep) {
+      if (this.feedRate() > 0.02) this.platformOrder();
+      this.feed.nextStep = step + this.feedArrivalSteps();
+    }
     if (this.peak && step >= this.peak.nextStep) {
       this.createOrder();
       this.peak.nextStep = step + this.nextArrivalSteps(this.peak.perMin);
@@ -1063,7 +1132,7 @@ export class LocalSimEngine implements SimEngine {
   }
 
   private isSuspended(): boolean {
-    return this.flight.level === 'SUSPENDED';
+    return this.flight.level === 'SUSPENDED' || this.opsSuspended;
   }
 
   private weatherSnapshot(): WeatherSnapshot {
@@ -2121,7 +2190,7 @@ export class LocalSimEngine implements SimEngine {
       }
       const dockId = this.kitchenByStore.get(o.storeId)!.dockId;
       const candidates = this.runtimes
-        .filter((r) => !r.mission && r.drone.phase === 'IDLE' && r.drone.swapUntil === null && r.drone.homeDockId === dockId)
+        .filter((r) => !r.mission && r.drone.phase === 'IDLE' && r.drone.swapUntil === null && !r.drone.grounded && r.drone.homeDockId === dockId)
         // 전속 드론을 먼저 쓴다 (지원 나온 공유 드론은 할 일이 없어야 빨리 돌아갈 수 있다)
         .sort((a, b) => Number(a.drone.role === 'SHARED') - Number(b.drone.role === 'SHARED') || b.drone.battery - a.drone.battery);
       let assigned = false;
@@ -2182,6 +2251,11 @@ export class LocalSimEngine implements SimEngine {
       k.packing = k.packing.filter((job) => {
         if (step < job.doneStep) return true;
         const o = this.ordersById.get(job.orderId)!;
+        if (o.forceRider) {
+          o.t.packDone = this.time;
+          this.toRider(o, '관제 지시');
+          return false;
+        }
         o.status = 'READY';
         o.t.packDone = this.time;
         k.ready.push(job.orderId);
@@ -2212,9 +2286,15 @@ export class LocalSimEngine implements SimEngine {
         // 도크 선반에 내려놓고 배정 대기열로
         for (const id of r.orderIds) {
           const o = this.ordersById.get(id)!;
-          o.status = 'WAITING_DRONE';
           o.t.atDock = this.time;
-          this.queue.push(id);
+          if (o.forceRider) {
+            this.toRider(o, '관제 지시');
+            continue;
+          }
+          o.status = 'WAITING_DRONE';
+          // 우선 배송은 대기열 맨 앞으로
+          if (o.priority) this.queue.unshift(id);
+          else this.queue.push(id);
         }
         r.orderIds = [];
         r.phase = 'BACK';
@@ -2323,6 +2403,121 @@ export class LocalSimEngine implements SimEngine {
       const q = o.drone.position;
       return q.z > p.z - 5 && Math.hypot(q.x - p.x, q.y - p.y) < r;
     });
+  }
+
+  // ── 배달앱 연동·관제 ──
+
+  private platformSnapshot() {
+    return { on: this.feed.on, peakPerMin: this.feed.peakPerMin, startHour: this.feed.startHour, ratePerMin: this.feed.on ? this.feedRate() : 0, received: this.feed.received };
+  }
+
+  /** 지금 시각의 주문 유입률 (분당): 피크 × 시간대별 수요 */
+  private feedRate(): number {
+    return this.feed.peakPerMin * demandFactor(this.feed.startHour + this.time / 3600);
+  }
+
+  private feedArrivalSteps(): number {
+    const r = this.feedRate();
+    // 새벽처럼 거의 안 들어오는 시간에는 1분마다 다시 본다
+    if (r < 0.02) return Math.round(60 / this.dt);
+    return Math.max(1, Math.round(this.feedRng.exp(60 / r) / this.dt));
+  }
+
+  /** 배달앱 주문 1건: 아무 동의 아무 집, 아무 가게 */
+  private platformOrder() {
+    const apts = this.map.buildings.filter((b) => b.kind === 'APARTMENT');
+    if (!apts.length) return;
+    // 집이 많은 동일수록 주문도 많다
+    const lists = apts.map((b) => householdsOf(this.map, this.config, b.id));
+    const total = lists.reduce((a, l) => a + l.length, 0);
+    let k = this.feedRng.int(Math.max(1, total));
+    let hh = lists[0][0];
+    for (const l of lists) {
+      if (k < l.length) {
+        hh = l[k];
+        break;
+      }
+      k -= l.length;
+    }
+    const store = this.map.stores[this.feedRng.int(this.map.stores.length)];
+    const r = this.createOrder(store.id, undefined, hh?.id);
+    if (!r.ok || !r.orderId) return;
+    const o = this.ordersById.get(r.orderId)!;
+    o.platform = makePlatformInfo(this.feedRng, store.id, this.time, ++this.feed.received);
+  }
+
+  private droneCommand(droneId: string, action: 'HOLD' | 'RESUME' | 'RTH' | 'GROUND' | 'UNGROUND'): DispatchResult {
+    const rt = this.byId.get(droneId);
+    if (!rt) return { ok: false, reason: `없는 드론: ${droneId}` };
+    const d = rt.drone;
+    if (d.phase === 'FAILED') return { ok: false, reason: `${d.id} 는 운용 불가 상태입니다` };
+    const m = rt.mission;
+    switch (action) {
+      case 'HOLD':
+        if (!m || !AIRBORNE.has(d.phase)) return { ok: false, reason: `${d.id} 는 비행 중이 아닙니다` };
+        this.startHold(rt, clone(d.position), 600, 'OPERATOR', 'RESUME');
+        this.log('warn', `관제: ${d.id} 그 자리 정지`, undefined, d.id);
+        return { ok: true };
+      case 'RESUME':
+        if (m?.hold?.reason !== 'OPERATOR') return { ok: false, reason: `${d.id} 는 관제 정지 중이 아닙니다` };
+        this.endHold(rt, 'RESUME');
+        this.log('good', `관제: ${d.id} 비행 재개`, undefined, d.id);
+        return { ok: true };
+      case 'RTH':
+        if (!m) return { ok: false, reason: `${d.id} 는 임무가 없습니다` };
+        if (m.progress.stage === 'SCHEDULED') this.cancelScheduled(rt, '관제 지시');
+        else this.returnHome(rt, '관제 지시');
+        this.log('warn', `관제: ${d.id} 즉시 복귀`, undefined, d.id);
+        return { ok: true };
+      case 'GROUND':
+        d.grounded = true;
+        // 아직 안 떠난 임무는 취소, 비행 중이면 이번 비행은 마치고 돌아와서 쉰다
+        if (m?.progress.stage === 'SCHEDULED') this.cancelScheduled(rt, '정비 입고');
+        this.log('info', `관제: ${d.id} 정비 입고 (새 임무 제외)`, undefined, d.id);
+        return { ok: true };
+      case 'UNGROUND':
+        d.grounded = false;
+        this.log('good', `관제: ${d.id} 정비 끝, 운용 복귀`, undefined, d.id);
+        return { ok: true };
+    }
+  }
+
+  private orderCommand(orderId: string, action: 'PRIORITY' | 'TO_RIDER'): DispatchResult {
+    const o = this.ordersById.get(orderId);
+    if (!o) return { ok: false, reason: `없는 주문: ${orderId}` };
+    if (o.status === 'DELIVERED' || o.status === 'FAILED' || o.mode === 'RIDER') return { ok: false, reason: `${o.id} 는 이미 끝났거나 라이더 주문입니다` };
+    if (action === 'PRIORITY') {
+      o.priority = true;
+      const k = this.kitchenByStore.get(o.storeId)!;
+      const qi = k.queue.indexOf(o.id);
+      if (qi > 0) {
+        k.queue.splice(qi, 1);
+        k.queue.unshift(o.id);
+      }
+      const di = this.queue.indexOf(o.id);
+      if (di > 0) {
+        this.queue.splice(di, 1);
+        this.queue.unshift(o.id);
+      }
+      this.log('info', `관제: 주문 ${o.id} 우선 배송`);
+      return { ok: true };
+    }
+    // 라이더로: 이미 드론에 실렸으면 안 된다
+    if (o.status === 'LOADING' || o.t.takeoff !== undefined) return { ok: false, reason: `${o.id} 는 이미 드론에 실렸습니다` };
+    if (o.droneId) {
+      const rt = this.byId.get(o.droneId);
+      if (rt?.mission?.orderId === o.id && rt.mission.progress.stage === 'SCHEDULED') this.cancelScheduled(rt, '라이더로 전환');
+    }
+    o.forceRider = true;
+    const k = this.kitchenByStore.get(o.storeId)!;
+    const ri = k.ready.indexOf(o.id);
+    if (ri >= 0) k.ready.splice(ri, 1);
+    const qi = this.queue.indexOf(o.id);
+    if (qi >= 0) this.queue.splice(qi, 1);
+    // 음식이 준비됐으면 바로, 아직이면 포장이 끝날 때 넘긴다
+    if (ri >= 0 || qi >= 0) this.toRider(o, '관제 지시');
+    else this.log('info', `관제: 주문 ${o.id} 포장이 끝나면 라이더로`);
+    return { ok: true };
   }
 
   // ── 사고 분석 ──
@@ -2603,7 +2798,7 @@ export class LocalSimEngine implements SimEngine {
       const o = this.ordersById.get(id)!;
       waitingByStore.set(o.storeId, (waitingByStore.get(o.storeId) ?? 0) + 1);
     }
-    const free = (r: DroneRuntime) => !r.mission && r.drone.phase === 'IDLE' && r.drone.swapUntil === null;
+    const free = (r: DroneRuntime) => !r.mission && r.drone.phase === 'IDLE' && r.drone.swapUntil === null && !r.drone.grounded;
     for (const k of this.kitchens) {
       const target = this.docks.get(k.dockId);
       if (target?.kind !== 'THRU') continue;
@@ -2618,7 +2813,7 @@ export class LocalSimEngine implements SimEngine {
         const d = r.drone;
         if (d.ferryTo === target.id) return true;
         if (d.homeDockId !== target.id || d.ferryTo) return false;
-        if (!r.mission) return d.phase === 'IDLE' && (d.swapUntil === null || d.swapUntil - this.time < soon);
+        if (!r.mission) return d.phase === 'IDLE' && !d.grounded && (d.swapUntil === null || d.swapUntil - this.time < soon);
         return d.phase === 'RETURN' && this.etaSec(d.position, target.position) < soon;
       }).length;
       let need = waiting - supply;

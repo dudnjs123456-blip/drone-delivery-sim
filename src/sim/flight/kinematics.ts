@@ -87,6 +87,37 @@ const LANDING_FLOOR_RADIUS_M = 15;
 /** 그 아래로 살짝 처진 정도 (m) */
 const LANDING_DIP_M = 1;
 
+/**
+ * 앞보기 거리: 최소값과 속도 × 시간.
+ * 짧으면(6m) 선을 바짝 따라가지만 바람 속에서 양보 대기가 3배로 늘었다. 20m·3초면 선 이탈을 줄이면서(바람 속 최대 23.6 → 17.7m) 처리량은 9%만 준다
+ */
+const LOOKAHEAD_MIN_M = 20;
+const LOOKAHEAD_SEC = 3;
+/** 이미 지나친 웨이포인트를 통과로 보는 거리 (통과 반경의 배수) */
+const PASS_RADIUS_MULT = 5;
+
+/** p 를 a→b 구간에 투영한 위치가 b 를 넘어섰는지 */
+function passedEnd(p: Vec3, a: Vec3, b: Vec3): boolean {
+  const dx = b.x - a.x;
+  const dy = b.y - a.y;
+  const dz = b.z - a.z;
+  const l2 = dx * dx + dy * dy + dz * dz;
+  if (l2 < 1e-6) return false;
+  return ((p.x - a.x) * dx + (p.y - a.y) * dy + (p.z - a.z) * dz) / l2 >= 1;
+}
+
+/** a→b 구간 위, p 의 투영점에서 L 만큼 앞의 점 (b 를 넘지 않는다) */
+function lookaheadPoint(p: Vec3, a: Vec3, b: Vec3, L: number): Vec3 {
+  const dx = b.x - a.x;
+  const dy = b.y - a.y;
+  const dz = b.z - a.z;
+  const len = Math.hypot(dx, dy, dz);
+  if (len < 1e-6) return b;
+  const t = ((p.x - a.x) * dx + (p.y - a.y) * dy + (p.z - a.z) * dz) / len;
+  const s = Math.min(len, Math.max(0, t) + L);
+  return { x: a.x + (dx * s) / len, y: a.y + (dy * s) / len, z: a.z + (dz * s) / len };
+}
+
 export function stepAlongPath(
   state: KinematicState,
   waypoints: readonly Vec3[],
@@ -100,8 +131,8 @@ export function stepAlongPath(
   const v = state.velocity;
   let i = Math.min(Math.max(wpIndex, 1), n - 1);
 
-  // 중간 웨이포인트 통과 처리
-  while (i < n - 1 && dist(p, waypoints[i]) < lim.acceptRadius) i++;
+  // 중간 웨이포인트 통과 처리: 가까이 왔거나, 이미 지나쳤으면(구간 끝을 넘어섰고 아주 멀지 않으면) 다음으로 — 되돌아가지 않는다
+  while (i < n - 1 && (dist(p, waypoints[i]) < lim.acceptRadius || (passedEnd(p, waypoints[i - 1], waypoints[i]) && dist(p, waypoints[i]) < lim.acceptRadius * PASS_RADIUS_MULT))) i++;
 
   const target = waypoints[i];
   const tx = target.x - p.x;
@@ -121,7 +152,14 @@ export function stepAlongPath(
     return { wpIndex: i, done: true };
   }
 
-  const dir = d > 1e-9 ? { x: tx / d, y: ty / d, z: tz / d } : { x: 0, y: 0, z: 0 };
+  // 경로 선을 따라간다: 지금 위치를 구간에 투영한 점에서 조금 앞(앞보기 거리)을 향해 날아, 선에서 벗어나면 다시 선으로 돌아온다.
+  // (웨이포인트만 곧장 겨누면 꺾은 뒤 관성으로 크게 호를 그리며 선에서 멀어진다)
+  const aim = lookaheadPoint(p, waypoints[i - 1], target, Math.max(LOOKAHEAD_MIN_M, speedNow * LOOKAHEAD_SEC));
+  const ax = aim.x - p.x;
+  const ay = aim.y - p.y;
+  const az = aim.z - p.z;
+  const ad = Math.hypot(ax, ay, az);
+  const dir = ad > 1e-9 ? { x: ax / ad, y: ay / ad, z: az / ad } : d > 1e-9 ? { x: tx / d, y: ty / d, z: tz / d } : { x: 0, y: 0, z: 0 };
   const segLimit = maxSpeedAlong(dir, lim);
 
   // 경로 끝까지 남은 거리 → 정지 가능한 속력

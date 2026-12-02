@@ -352,23 +352,29 @@ export function osmToMap(osm, opt) {
   const dockLayout = (b) => {
     const f = principalFrame(b.footprint);
     if (f.W < 14 || f.L < 29) return null;
-    let pads;
-    let pc;
-    if (f.L >= 50) {
-      pc = 0;
-      pads = [at(f, -(f.L / 2 - 10), 0), at(f, f.L / 2 - 10, 0)];
-    } else {
-      // 패드 1개: 한쪽 끝, 격납고는 반대쪽으로 비켜 (패드와 9m 이상)
-      pc = Math.max(-f.L / 2 + 7, Math.min(0, f.L / 2 - 22));
-      pads = [at(f, f.L / 2 - 8, 0)];
+    // 격납고는 12칸(긴 축 4줄 × 3)을 먼저, 안 들어가면 9칸(3 × 3)
+    for (const rows of [[-7.5, -2.5, 2.5, 7.5], [-5, 0, 5]]) {
+      const half = rows[rows.length - 1];
+      let pads;
+      let pc;
+      if (f.L >= 50) {
+        pc = 0;
+        pads = [at(f, -(f.L / 2 - 10), 0), at(f, f.L / 2 - 10, 0)];
+      } else {
+        // 패드 1개: 한쪽 끝, 격납고는 반대쪽으로 비켜 (패드와 9m 이상)
+        pc = Math.max(-f.L / 2 + 2 + half, Math.min(0, f.L / 2 - 17 - half));
+        pads = [at(f, f.L / 2 - 8, 0)];
+      }
+      const parking = [];
+      for (const a of rows) for (const bb of [-5, 0, 5]) parking.push(at(f, pc + a, bb));
+      if (!allInside([...pads, ...parking], b.footprint, 1.5)) continue;
+      if (pads.some(([px, py]) => parking.some(([x, y]) => Math.hypot(px - x, py - y) < 9))) continue;
+      if ([...pads, ...parking].some(([x, y]) => inNfz(x, y))) continue;
+      if (!padsClearOfTaller(pads, b, buildings)) return null;
+      const center = at(f, pc, 0);
+      return { b, f, pads, parking, center };
     }
-    const parking = [];
-    for (const a of [-5, 0, 5]) for (const bb of [-5, 0, 5]) parking.push(at(f, pc + a, bb));
-    if (!allInside([...pads, ...parking], b.footprint, 1.5)) return null;
-    if ([...pads, ...parking].some(([x, y]) => inNfz(x, y))) return null;
-    if (!padsClearOfTaller(pads, b, buildings)) return null;
-    const center = at(f, pc, 0);
-    return { b, f, pads, parking, center };
+    return null;
   };
   const foodNear = (x, y, r) => food.filter((p) => Math.hypot(p.x - x, p.y - y) <= r).length;
   // 아파트에서 너무 멀면 비행이 길어진다: 아파트 무게중심까지 1km 당 2점 감점

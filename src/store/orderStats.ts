@@ -64,6 +64,8 @@ export interface DashboardStats {
   segAvg: Partial<Record<SegmentKey, number>>;
   /** 드론 완료 주문의 문 앞 배송 방식별: 건수, 주문 → 문 앞 평균, 착륙(투입) → 문 앞 평균 (s) */
   byDropoff: Record<'STATION' | 'BALCONY', { n: number; avgSec: number | null; lastSec: number | null }>;
+  /** 배달앱 주문의 약속 시간 지키기: 끝난 주문 중 정시, 늦음, 앱별 */
+  sla: { done: number; onTime: number; late: number; byApp: Record<string, { done: number; onTime: number }> };
   /** 드론 완료 주문의 배송 시간 분포: 5분 단위 칸 */
   histogram: { fromMin: number; count: number }[];
 }
@@ -111,6 +113,17 @@ export function computeDashboard(orders: readonly Order[], nowSec: number): Dash
       segN[seg.key] = (segN[seg.key] ?? 0) + 1;
     }
   }
+  const sla: DashboardStats['sla'] = { done: 0, onTime: 0, late: 0, byApp: {} };
+  for (const o of orders) {
+    if (!o.platform || o.t.delivered === undefined) continue;
+    const ok = o.t.delivered <= o.platform.promisedAt;
+    sla.done++;
+    if (ok) sla.onTime++;
+    else sla.late++;
+    const a = (sla.byApp[o.platform.app] ??= { done: 0, onTime: 0 });
+    a.done++;
+    if (ok) a.onTime++;
+  }
   totals.sort((a, b) => a - b);
   const byDropoff = Object.fromEntries(
     (['STATION', 'BALCONY'] as const).map((k) => [k, { n: drop[k].n, avgSec: drop[k].n ? drop[k].sum / drop[k].n : null, lastSec: drop[k].n ? drop[k].last / drop[k].n : null }]),
@@ -140,6 +153,7 @@ export function computeDashboard(orders: readonly Order[], nowSec: number): Dash
     perHour: nowSec >= 60 ? delivered / (nowSec / 3600) : null,
     segAvg,
     byDropoff,
+    sla,
     histogram,
   };
 }

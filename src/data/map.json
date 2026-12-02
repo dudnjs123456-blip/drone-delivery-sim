@@ -216,7 +216,7 @@
         "z": 15
       },
       "pads": 2,
-      "parking": 9,
+      "parking": 12,
       "kind": "HUB",
       "padsWithThru": 1
     },
@@ -230,7 +230,7 @@
         "z": 12
       },
       "pads": 2,
-      "parking": 9,
+      "parking": 12,
       "kind": "HUB",
       "padsWithThru": 1
     },

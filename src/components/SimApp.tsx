@@ -16,6 +16,7 @@ import { enuToThree } from './coords';
 import { palette } from './scene/palette';
 import { CameraHelp } from './ui/CameraHelp';
 import { EventToasts } from './ui/EventToasts';
+import { ControlCenter } from './ui/ControlCenter';
 import { DeliveryDirector } from './ui/DeliveryDirector';
 import { FollowChip } from './ui/FollowChip';
 import { FpvHud } from './ui/FpvHud';
@@ -194,6 +195,7 @@ export default function SimApp() {
       <EventToasts />
       <FollowChip />
       <DeliveryDirector />
+      <ControlCenter />
       <CameraHelp />
       <div className="pointer-events-none absolute inset-0 z-10">
         {viewMode !== 'FPV' && (

@@ -5,6 +5,20 @@ import { type ViewMode, useViewStore } from '@/store/viewStore';
 import { isAirborne } from '../phase';
 import { TimeControl } from './TimeControl';
 
+function ControlToggle() {
+  const open = useViewStore((s) => s.controlOpen);
+  const set = useViewStore((s) => s.setControlOpen);
+  return (
+    <button
+      onClick={() => set(!open)}
+      className={`rounded-md px-3 py-1.5 font-medium transition ${open ? 'bg-slate-800 text-white' : 'text-slate-700 hover:bg-slate-100'}`}
+      title="배달앱 연동 주문과 드론 운영을 한 화면에서"
+    >
+      🛰 관제 센터
+    </button>
+  );
+}
+
 const modes: { mode: Exclude<ViewMode, 'FPV'>; label: string }[] = [
   { mode: '3D', label: '3D 시점' },
   { mode: 'TOP', label: '상단 시점' },
@@ -98,6 +112,7 @@ export function ViewControls() {
           ))}
         </select>
       )}
+      <ControlToggle />
       <TimeControl />
     </div>
   );

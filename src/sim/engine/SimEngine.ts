@@ -37,7 +37,17 @@ export type SimCommand =
   /** 드론 운영 방식을 바꾸고 처음부터 다시 시작 */
   | { type: 'SET_FLEET_MODE'; mode: FleetMode }
   /** 발코니 도크 보급률 0~1 (앞으로 들어오는 주문부터) */
-  | { type: 'SET_BALCONY_SHARE'; share: number };
+  | { type: 'SET_BALCONY_SHARE'; share: number }
+  /** 배달앱 연동 주문 자동 유입: 피크 때 분당 건수, 화면 시계의 시작 시각 (시간대별 수요 곡선) */
+  | { type: 'SET_PLATFORM_FEED'; on: boolean; peakPerMin?: number; startHour?: number }
+  /** 운용 드론 수 (처음부터 다시 시작) */
+  | { type: 'SET_FLEET_SIZE'; size: number }
+  /** 관제 지시: 그 자리 정지·재개·즉시 복귀·정비 입고·입고 해제 */
+  | { type: 'DRONE_COMMAND'; droneId: string; action: 'HOLD' | 'RESUME' | 'RTH' | 'GROUND' | 'UNGROUND' }
+  /** 관제 지시: 우선 배송, 라이더로 넘기기 */
+  | { type: 'ORDER_COMMAND'; orderId: string; action: 'PRIORITY' | 'TO_RIDER' }
+  /** 관제: 전체 운항 중지 (새 출발 없음, 오래 기다린 주문은 라이더로) */
+  | { type: 'SET_OPS_SUSPEND'; on: boolean };
 
 export type DispatchResult =
   | { ok: true; droneId?: string; orderId?: string; hazardId?: string; forecastId?: string }
@@ -122,6 +132,12 @@ export interface SimSnapshot {
   balcony: { share: number; fallbacks: number };
   /** 사고·위반 기록 (원인 분류 포함) */
   incidents: readonly Incident[];
+  /** 배달앱 연동: 켜짐, 피크 분당 건수, 시작 시각, 지금 유입률(분당), 받은 주문 수 */
+  platform: { on: boolean; peakPerMin: number; startHour: number; ratePerMin: number; received: number };
+  /** 관제에서 전체 운항 중지 */
+  opsSuspended: boolean;
+  /** 운용 드론 수 */
+  fleetSize: number;
   weather: WeatherSnapshot;
 }
 
