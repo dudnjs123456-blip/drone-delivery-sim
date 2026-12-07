@@ -12,6 +12,8 @@ import { phaseColor, phaseLabel } from '../phase';
 import { runnerDisplayPos } from '../scenePos';
 import { DroneCard } from './DronePanel';
 import { DashboardPanel } from './DashboardPanel';
+import { ExperimentPanel } from './ExperimentPanel';
+import { useExperimentStore } from '@/store/experimentStore';
 import { startDirector } from './DeliveryDirector';
 import { FleetSection } from './FleetSection';
 import { HouseOrderPanel } from './HouseOrderPanel';
@@ -370,7 +372,8 @@ function DroneList() {
 }
 
 export function OpsPanel() {
-  const [tab, setTab] = useState<'ops' | 'dash' | 'hazard' | 'weather'>('ops');
+  const expRunning = useExperimentStore((s) => s.status === 'running');
+  const [tab, setTab] = useState<'ops' | 'dash' | 'exp' | 'hazard' | 'weather'>('ops');
   const wlevel = useSimStore((s) => s.weather.status.level);
   const wmean = useSimStore((s) => s.weather.mean10);
   const activeHazards = useSimStore((s) => s.hazards.filter((h) => h.status === 'ACTIVE' || h.status === 'SCHEDULED').length);
@@ -388,6 +391,12 @@ export function OpsPanel() {
           className={`flex-1 px-2 py-2 ${tab === 'dash' ? 'bg-white text-slate-900' : 'bg-slate-100 text-slate-500 hover:text-slate-800'}`}
         >
           📊 대시보드
+        </button>
+        <button
+          onClick={() => setTab('exp')}
+          className={`flex-1 px-2 py-2 ${tab === 'exp' ? 'bg-white text-slate-900' : 'bg-slate-100 text-slate-500 hover:text-slate-800'}`}
+        >
+          🧪 실험{expRunning && <span className="ml-1 inline-block h-1.5 w-1.5 animate-pulse rounded-full bg-sky-600 align-middle" />}
         </button>
         <button
           onClick={() => setTab('hazard')}
@@ -419,6 +428,8 @@ export function OpsPanel() {
           </>
         ) : tab === 'dash' ? (
           <DashboardPanel />
+        ) : tab === 'exp' ? (
+          <ExperimentPanel />
         ) : tab === 'hazard' ? (
           <HazardPanel />
         ) : (
