@@ -188,7 +188,7 @@ interface SimUiState {
   fleetMode: FleetMode;
   fleet: FleetStats;
   /** 발코니 도크 보급률, 바람으로 스테이션 전환한 주문 수 */
-  balcony: { share: number; fallbacks: number };
+  balcony: { share: number; fallbacks: number; unreachable: number };
   /** 화면에 그릴 발코니 도크 (진행 중이거나 최근 2분 안에 완료) */
   balconies: BalconyView[];
   /** 사고·위반 기록 (원인 분류 포함) */
@@ -638,7 +638,7 @@ export const useSimStore = create<SimUiState>((set, get) => ({
       platform: { ...snap.platform },
       opsSuspended: snap.opsSuspended,
       fleetSize: snap.fleetSize,
-      balcony: s.balcony.share === snap.balcony.share && s.balcony.fallbacks === snap.balcony.fallbacks ? s.balcony : { ...snap.balcony },
+      balcony: s.balcony.share === snap.balcony.share && s.balcony.fallbacks === snap.balcony.fallbacks && s.balcony.unreachable === snap.balcony.unreachable ? s.balcony : { ...snap.balcony },
       balconies: nextBalconies(s.balconies, snap.orders, snap.time),
       // 새 기록이 생기거나 진행 중인 위반의 거리·끝 시각이 바뀌면 새 배열
       incidents: incidentKey(s.incidents) === incidentKey(snap.incidents) ? s.incidents : snap.incidents.map((i) => ({ ...i })),

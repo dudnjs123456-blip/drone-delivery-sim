@@ -108,6 +108,10 @@ const LOW_BATTERY_LAND = 0.09;
 const REJOIN_M = 3;
 /** 양보 대기를 상대가 가까이 있다는 이유로 늘릴 수 있는 최대 시간 (s) */
 const MAX_TRAFFIC_HOLD_SEC = 30;
+/** 비상착륙 패드를 고를 때, 다른 드론이 잡고 있는 패드에 더하는 거리 벌점 (m) */
+const EMERGENCY_TAKEN_PENALTY_M = 400;
+/** 비상착륙 중 패드가 이만큼 계속 막혀 있으면 다른 패드로 바꾼다 (s) */
+const EMERGENCY_PAD_WAIT_SEC = 20;
 /** 이륙한 패드를 놓아 주는 높이·거리 (m): 최소 이격 안에서는 다른 드론이 패드를 쓰지 못한다 */
 const PAD_CLEAR_M = 15;
 /** 같은 옥상의 공용 도크 ↔ 가게 도크 지상 이동 표시 시간 (s) */
@@ -187,6 +191,10 @@ interface Mission {
   liftPad: Vec3 | null;
   /** 패드가 비기를 기다리며 떠 있는 지점 */
   padWait: Vec3 | null;
+  /** 기다리는 패드 (padKey) */
+  padWaitKey?: string | null;
+  /** 패드를 기다리기 시작한 시각 (s) */
+  padWaitSince?: number | null;
   loading: boolean;
   payloadKg: number;
 }
@@ -204,6 +212,8 @@ interface DroneRuntime {
   linkLostUntilStep: number | null;
   /** 할 일 없이 대기를 시작한 스텝 (지원 드론 복귀 판단) */
   idleSinceStep: number;
+  /** 다른 패드에 비상착륙해 회수를 기다리는 중이면 회수되는 시각 (s) */
+  recoverAt: number | null;
 }
 
 interface Candidate {
@@ -314,6 +324,10 @@ export class LocalSimEngine implements SimEngine {
   /** 발코니 도크 추첨용 (다른 무작위 흐름에 영향을 주지 않게 따로) */
   private bRng = new Rng(1);
   private balconyFallbacks = 0;
+  /** 발코니 진입점까지 경로가 없어 스테이션으로 돌린 주문 수 */
+  private balconyUnreachable = 0;
+  /** 주문별로 목적지 경로가 처음 없었던 시각 (경로가 생기면 지운다) */
+  private noRouteSince = new Map<string, number>();
   /** 배달앱 연동 주문 유입 (설정은 초기화해도 유지) */
   private feed = { on: false, peakPerMin: 5, startHour: 12, nextStep: 0, received: 0 };
   private feedRng = new Rng(1);
@@ -397,6 +411,8 @@ export class LocalSimEngine implements SimEngine {
     this.balconyShare ??= config.lastMile.balcony.share;
     this.balconyTargets.clear();
     this.balconyFallbacks = 0;
+    this.balconyUnreachable = 0;
+    this.noRouteSince.clear();
     this.incidents = [];
     this.incidentSeq = 0;
     this.feedRng = new Rng(seed * 6007 + 3);
@@ -562,6 +578,7 @@ export class LocalSimEngine implements SimEngine {
         mission: null,
         linkLostUntilStep: null,
         idleSinceStep: 0,
+        recoverAt: null,
         turb: { x: 0, y: 0, z: 0 },
         lastWind: { x: 0, y: 0, z: 0 },
         windAt: () => ZERO,
@@ -592,7 +609,7 @@ export class LocalSimEngine implements SimEngine {
       firstMileScale: this.firstMileScale,
       fleetMode: mode,
       fleet: this.fleetStats,
-      balcony: { share: this.balconyShare, fallbacks: 0 },
+      balcony: { share: this.balconyShare, fallbacks: 0, unreachable: 0 },
       incidents: this.incidents,
       platform: this.platformSnapshot(),
       opsSuspended: false,
@@ -621,7 +638,7 @@ export class LocalSimEngine implements SimEngine {
     s.hazardSettings = this.hazardSettings;
     s.firstMileScale = this.firstMileScale!;
     s.fleet = this.fleetStats;
-    s.balcony = { share: this.balconyShare!, fallbacks: this.balconyFallbacks };
+    s.balcony = { share: this.balconyShare!, fallbacks: this.balconyFallbacks, unreachable: this.balconyUnreachable };
     s.incidents = this.incidents;
     s.platform = this.platformSnapshot();
     s.opsSuspended = this.opsSuspended;
@@ -753,7 +770,10 @@ export class LocalSimEngine implements SimEngine {
 
   private stepDrone(rt: DroneRuntime, step: number, dt: number) {
     const d = rt.drone;
-    if (d.phase === 'FAILED') return;
+    if (d.phase === 'FAILED') {
+      if (rt.recoverAt !== null && this.time >= rt.recoverAt - 1e-9) this.recover(rt);
+      return;
+    }
     const m = rt.mission;
     if (!m) {
       if (d.swapUntil !== null && this.time >= d.swapUntil - 1e-9) {
@@ -835,18 +855,29 @@ export class LocalSimEngine implements SimEngine {
     if (pad) {
       if (!this.tryLockPad(pad, d.id)) {
         if (!m.padWait) {
-          // 패드는 한 줄(동서)로 놓여 있으므로, 옆 패드 위가 되지 않게 남북 방향으로 비켜 선다 (들어온 쪽으로)
-          const prev = this.previousWaypoint(m) ?? d.position;
-          const side = prev.y >= pad.y ? 1 : -1;
-          m.padWait = { x: pad.x, y: pad.y + side * PAD_WAIT_OFFSET_M, z: d.position.z };
+          m.padWait = this.padWaitSpot(rt, pad);
+          m.padWaitKey = this.padKey(pad);
+        }
+        m.padWaitSince ??= this.time;
+        if (m.emergencyPad && this.time - m.padWaitSince >= EMERGENCY_PAD_WAIT_SEC) {
+          // 비상착륙인데 패드가 비지 않는다: 다른 패드로
+          const blocked = m.emergencyPad;
+          m.padWait = null;
+          m.padWaitKey = null;
+          m.padWaitSince = null;
+          this.safety.emergencyLandings--; // 같은 비상착륙의 목적지 변경이다
+          this.emergencyLandNearest(rt, '비상착륙 패드 막힘', blocked);
+          return;
         }
         stepAlongPath(d, [m.padWait, m.padWait], 1, this.limits, dt, rt.windAt(d.position));
         d.alert = '착륙 대기: 패드 사용 중';
         this.afterMove(rt, dt);
         return;
       }
+      m.padWaitSince = null;
       if (m.padWait) {
         m.padWait = null;
+        m.padWaitKey = null;
         if (d.alert === '착륙 대기: 패드 사용 중') d.alert = null;
       }
     }
@@ -1215,6 +1246,7 @@ export class LocalSimEngine implements SimEngine {
       this.table.release(d.id, 0);
       this.releaseBusy(d.id);
       d.alert = '비상착륙 (회수 필요)';
+      rt.recoverAt = this.time + this.config.drone.recoverSec;
       this.setPhase(rt, 'FAILED');
       this.log('warn', `${d.id} 비상착륙 완료 — 회수 필요`, undefined, d.id);
       return;
@@ -1920,16 +1952,41 @@ export class LocalSimEngine implements SimEngine {
     this.rereserve(rt, `복귀: ${why}`);
   }
 
-  /** 가장 가까운 패드(도크·열린 스테이션)에 비상착륙 */
-  private emergencyLandNearest(rt: DroneRuntime, why: string) {
+  /** 비상착륙한 드론을 직원이 회수: 패드를 비우고 홈 도크 격납고로 옮겨 배터리를 간다 */
+  private recover(rt: DroneRuntime) {
+    const d = rt.drone;
+    rt.recoverAt = null;
+    this.unlockAll(d.id);
+    d.position = clone(rt.slot);
+    d.velocity = { x: 0, y: 0, z: 0 };
+    d.alert = null;
+    d.swapUntil = this.time + this.config.drone.batterySwapSec;
+    rt.idleSinceStep = this.stepCount;
+    this.setPhase(rt, 'IDLE');
+    this.log('info', `${d.id} 회수 완료 — 패드를 비우고 격납고로`, undefined, d.id);
+  }
+
+  /**
+   * 가장 가까운 패드(도크·열린 스테이션)에 비상착륙.
+   * 다른 드론이 잡고 있는 패드는 거리에 벌점을 줘서 뒤로 미룬다 (서 있는 드론이 언제 비킬지 모른다).
+   * avoid 를 주면 그 패드는 빼고 고른다 (기다리다 다른 곳으로 바꿀 때).
+   */
+  private emergencyLandNearest(rt: DroneRuntime, why: string, avoid?: Vec3) {
     const m = rt.mission;
     const d = rt.drone;
     if (!m) return;
     m.hold = null;
     const candidates: Vec3[] = [];
     for (const pads of this.dockPads.values()) candidates.push(...pads);
-    for (const [sid, pads] of this.pads) if (!this.closedStations.has(sid)) candidates.push(...pads);
-    candidates.sort((a, b) => Math.hypot(a.x - d.position.x, a.y - d.position.y) - Math.hypot(b.x - d.position.x, b.y - d.position.y));
+    for (const [sid, pads] of this.pads) if (!this.closedStations.has(sid) && !this.balconyTargets.has(sid)) candidates.push(...pads);
+    const avoidKey = avoid ? this.padKey(avoid) : null;
+    const usable = candidates.filter((p) => this.padKey(p) !== avoidKey);
+    const cost = (p: Vec3) => {
+      const owner = this.padLock.get(this.padKey(p));
+      return Math.hypot(p.x - d.position.x, p.y - d.position.y) + (owner && owner !== d.id ? EMERGENCY_TAKEN_PENALTY_M : 0);
+    };
+    candidates.length = 0;
+    candidates.push(...usable.sort((a, b) => cost(a) - cost(b)));
     const alt = this.snapAlt(d.position.z);
     for (const pad of candidates) {
       const r = this.legsFrom(d.position, pad, alt);
@@ -2194,6 +2251,7 @@ export class LocalSimEngine implements SimEngine {
         // 전속 드론을 먼저 쓴다 (지원 나온 공유 드론은 할 일이 없어야 빨리 돌아갈 수 있다)
         .sort((a, b) => Number(a.drone.role === 'SHARED') - Number(b.drone.role === 'SHARED') || b.drone.battery - a.drone.battery);
       let assigned = false;
+      let routedAway = false;
       for (const rt of candidates) {
         const res = this.schedule(rt, o.dropoff === 'BALCONY' ? `bal:${o.id}` : o.stationId, o.id, o.weightKg);
         if (res.ok) {
@@ -2211,12 +2269,32 @@ export class LocalSimEngine implements SimEngine {
           rt.drone.swapUntil = this.time + this.config.drone.batterySwapSec;
           continue;
         }
+        if (res.reason === 'route' && o.dropoff === 'BALCONY') {
+          // 발코니 진입점까지 길이 없다 (주변 건물 등): 지도 형태로 정해지므로 다시 시도해도 같다 → 스테이션으로
+          o.dropoff = 'STATION';
+          this.balconyUnreachable++;
+          this.log('warn', `주문 ${o.id}: ${o.household?.label ?? ''} 발코니까지 경로가 없어 ${this.stationName(o.stationId)} 배송으로 전환`);
+          break;
+        }
+        if (res.reason === 'route') {
+          // 스테이션까지도 길이 없다 (비행금지구역 등): 오래가면 라이더로
+          const since = this.noRouteSince.get(orderId) ?? this.time;
+          this.noRouteSince.set(orderId, since);
+          if (this.time - since >= this.config.rider.noRouteAfterSec) {
+            this.noRouteSince.delete(orderId);
+            this.toRider(o, `${this.stationName(o.stationId)}까지 경로 없음`);
+            routedAway = true;
+            break;
+          }
+        }
         // 교통 혼잡이나 경로 문제는 같은 도크의 다른 드론도 거의 같으므로 잠시 후 다시 시도
         this.retryAt.set(orderId, this.stepCount + Math.round(this.config.traffic.retryAfterSec / this.dt));
         break;
       }
-      if (assigned) this.retryAt.delete(orderId);
-      else remaining.push(orderId);
+      if (assigned) {
+        this.retryAt.delete(orderId);
+        this.noRouteSince.delete(orderId);
+      } else if (!routedAway) remaining.push(orderId);
     }
     this.queue = remaining;
   }
@@ -2400,6 +2478,8 @@ export class LocalSimEngine implements SimEngine {
     const r = this.config.traffic.minSeparationM + this.config.traffic.tacticalExtraM;
     return this.runtimes.some((o) => {
       if (o === rt || !o.mission || !this.flying(o)) return false;
+      // 이 패드에 내리려고 옆에 비켜 기다리는 드론은 우리가 떠나기를 기다린다 (막으면 서로 기다린다)
+      if (o.mission.padWait && o.mission.padWaitKey === this.padKey(p)) return false;
       const q = o.drone.position;
       return q.z > p.z - 5 && Math.hypot(q.x - p.x, q.y - p.y) < r;
     });
@@ -2596,6 +2676,32 @@ export class LocalSimEngine implements SimEngine {
   }
 
   /** 건물 옆면 안전 여유(경로 탐색과 같은 값) 밖인지 */
+  /**
+   * 패드를 못 잡았을 때 기다릴 자리. 패드는 한 줄(동서)로 놓여 있으므로 남북 쪽(들어온 쪽 먼저)을 우선하고,
+   * 같은 패드를 이미 기다리는 드론과는 이격 거리 이상 떨어진 칸을 고른다 (모두 한 점에 모여 서로 양보하지 않게).
+   * 칸은 패드 둘레 PAD_WAIT_OFFSET_M 원 위 45° 간격, 다 차면 한 바퀴 바깥 원.
+   */
+  private padWaitSpot(rt: DroneRuntime, pad: Vec3): Vec3 {
+    const d = rt.drone;
+    const key = this.padKey(pad);
+    const others = this.runtimes.filter((o) => o !== rt && o.mission?.padWait && o.mission.padWaitKey === key).map((o) => o.mission!.padWait!);
+    const prev = (rt.mission && this.previousWaypoint(rt.mission)) ?? d.position;
+    const side = prev.y >= pad.y ? 1 : -1;
+    const sep = this.config.traffic.minSeparationM + this.config.traffic.tacticalExtraM;
+    // 들어온 쪽 정남·정북부터, 좌우로 번갈아 45°씩
+    const order = [0, 45, -45, 180, 135, -135, 90, -90];
+    for (const ring of [PAD_WAIT_OFFSET_M, PAD_WAIT_OFFSET_M + sep + 2]) {
+      for (const deg of order) {
+        const a = ((side > 0 ? 0 : 180) + deg) * (Math.PI / 180);
+        const p = { x: pad.x + Math.sin(a) * ring, y: pad.y + Math.cos(a) * ring, z: d.position.z };
+        if (others.some((q) => Math.hypot(q.x - p.x, q.y - p.y, q.z - p.z) < sep)) continue;
+        if (!this.clearOfBuildings(p)) continue;
+        return p;
+      }
+    }
+    return { x: pad.x, y: pad.y + side * PAD_WAIT_OFFSET_M, z: d.position.z };
+  }
+
   private clearOfBuildings(p: Vec3): boolean {
     const pf = this.config.pathfinding;
     return this.map.buildings.every((b) => b.heightM + pf.verticalClearanceM <= p.z || distanceToPolygon(p.x, p.y, b.footprint) >= pf.buildingClearanceM);

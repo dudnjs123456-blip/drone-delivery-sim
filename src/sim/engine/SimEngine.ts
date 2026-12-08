@@ -129,7 +129,7 @@ export interface SimSnapshot {
   fleetMode: FleetMode;
   fleet: FleetStats;
   /** 발코니 도크: 보급률, 바람 때문에 스테이션으로 돌린 주문 수 */
-  balcony: { share: number; fallbacks: number };
+  balcony: { share: number; fallbacks: number; unreachable: number };
   /** 사고·위반 기록 (원인 분류 포함) */
   incidents: readonly Incident[];
   /** 배달앱 연동: 켜짐, 피크 분당 건수, 시작 시각, 지금 유입률(분당), 받은 주문 수 */

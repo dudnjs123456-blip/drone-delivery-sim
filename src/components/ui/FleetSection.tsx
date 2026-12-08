@@ -141,6 +141,11 @@ export function FleetSection() {
         </div>
         <div className="rounded bg-slate-50 px-1.5 py-1">
           바람 전환 <b className="font-mono text-slate-800">{balcony.fallbacks}</b>
+          {balcony.unreachable > 0 && (
+            <>
+              {' '}· 경로 없음 <b className="font-mono text-slate-800">{balcony.unreachable}</b>
+            </>
+          )}
         </div>
       </div>
     </section>

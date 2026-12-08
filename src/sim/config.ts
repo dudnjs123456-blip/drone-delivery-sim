@@ -59,6 +59,8 @@ export interface SimConfig {
     batterySafetyFactor: number;
     /** 임무 후에도 남아 있어야 하는 최소 배터리 비율 */
     batteryReserve: number;
+    /** 다른 패드에 비상착륙한 드론을 직원이 회수해 그 패드를 비우기까지 (s) */
+    recoverSec: number;
   };
   altitude: {
     cruiseM: number;
@@ -111,6 +113,8 @@ export interface SimConfig {
     handoffSec: number;
     /** 운항 중단 중 도크에서 이 시간 넘게 기다린 주문은 라이더로 넘긴다 (s) */
     fallbackAfterSec: number;
+    /** 목적지까지 경로가 이 시간 넘게 계속 없으면 (예: 오래 가는 비행금지구역) 라이더로 넘긴다 (s) */
+    noRouteAfterSec: number;
   };
   /** 스테이션 → 문 앞 (라스트 마일): 단지 배송원 */
   lastMile: {
@@ -278,6 +282,7 @@ export const defaultConfig: SimConfig = {
     batterySwapSec: 60,
     batterySafetyFactor: 1.25,
     batteryReserve: 0.15,
+    recoverSec: 180,
   },
   altitude: {
     cruiseM: 60,
@@ -330,6 +335,7 @@ export const defaultConfig: SimConfig = {
     speedMs: 5,
     handoffSec: 60,
     fallbackAfterSec: 120,
+    noRouteAfterSec: 300,
   },
   traffic: {
     minSeparationM: 15,
