@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { defaultConfig } from '../config';
+import { withConfig } from '../experiments/runExperiment';
 import { LocalSimEngine } from '../engine/LocalSimEngine';
 import { type KinematicState, limitsFromConfig, stepAlongPath } from '../flight/kinematics';
 import { defaultMap } from '../map/defaultMap';
@@ -7,7 +8,8 @@ import type { Vec3 } from '../types';
 import { kmhToMs } from '../util/units';
 import { CALM, batteryCapacityFactor, meanWindAt, sensorFactor, wakeFactor, wakeZones, windToDir } from './weather';
 
-const cfg = defaultConfig;
+// 이 파일은 바람 물리·예약 이격을 본다: 바람이 세면 띄우지 않는 기체 한계(M11)는 끄고 확인한다 (기체 한계는 engine/windOps.test.ts)
+const cfg = withConfig(defaultConfig, { wind: { envelopeGustRatio: null } });
 const DT = cfg.time.fixedDtSec;
 const lim = limitsFromConfig(cfg);
 
@@ -181,7 +183,7 @@ describe('엔진: 날씨 영향', () => {
     for (let i = 0; i < 900 / DT; i++) e.step(DT);
     const s = e.getSnapshot();
     // 드론이 스테이션·발코니까지 실어 나른 주문
-    expect(s.orders.filter((o) => o.t.landed !== undefined).length).toBeGreaterThan(20);
+    expect(s.orders.filter((o) => o.t.landed !== undefined).length).toBeGreaterThan(15); // 바람 속 예약 여유(M11)로 출발이 조금 늦어 이전(>20)보다 적다
     expect(s.safety.crashes).toBe(0);
     expect(s.traffic.violationEvents).toBe(0);
     expect(minD).toBe(Infinity);

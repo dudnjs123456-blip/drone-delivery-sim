@@ -5,6 +5,8 @@
 import type { ExperimentSpec } from './runExperiment';
 
 const PEAK2 = { kind: 'PEAK', ordersPerMin: 2 } as const;
+/** M11 이전 예약 여유 (바람과 무관하게 0) */
+const OLD_MARGIN = { windMarginPerMs: 0, windMarginMaxM: 5 } as const;
 
 export const EXPERIMENTS: ExperimentSpec[] = [
   {
@@ -54,6 +56,51 @@ export const EXPERIMENTS: ExperimentSpec[] = [
       load: { kind: 'PLATFORM', peakPerMin: 6, startHour: 11.5 } as const,
       orderMin: 45,
       drainMin: 60,
+    })),
+  },
+  ...[6, 8].map(
+    (ms): ExperimentSpec => ({
+      id: `wind-ops-${ms}`,
+      title: `바람 ${ms}m/s 대응 운영 비교`,
+      question: '운항 한계를 순항 고도 돌풍으로 판단(기체 한계)하고, 공중 대신 땅에서 기다리면 추락·처리량이 어떻게 바뀌나',
+      conditions: (
+        [
+          ['base', '기존 (지상 10m 기준만)', { wind: { envelopeGustRatio: null }, traffic: OLD_MARGIN }],
+          ['ground', '지상 대기만', { wind: { envelopeGustRatio: null }, traffic: { ...OLD_MARGIN, groundHoldMaxSec: 180 } }],
+          ['env85', '기체 한계 85%', { wind: { envelopeGustRatio: 0.85 }, traffic: OLD_MARGIN }],
+          ['env85-ground', '기체 한계 85% + 지상 대기', { wind: { envelopeGustRatio: 0.85 }, traffic: { ...OLD_MARGIN, groundHoldMaxSec: 180 } }],
+          ['env70', '기체 한계 70%', { wind: { envelopeGustRatio: 0.7 }, traffic: OLD_MARGIN }],
+          ['current', '현재 기본값 (한계 85% + 예약 여유)', {}],
+        ] as const
+      ).map(([id, label, config]) => ({
+        id,
+        label,
+        config,
+        load: { kind: 'PEAK', ordersPerMin: 5 } as const,
+        orderMin: 15,
+        drainMin: 60,
+        weather: { windMeanMs: ms, gustiness: 0.3, windFromDeg: 270 },
+      })),
+    }),
+  ),
+  {
+    id: 'wind-margin-6',
+    title: '바람 6m/s 예약 여유 (기체 한계 85%)',
+    question: '바람이 셀수록 예약 공간을 넓혀 미리 떨어뜨려 두면 비행 중 근접 회피·비상착륙이 줄어드나',
+    conditions: (
+      [
+        ['m0', '여유 0 (현재)', { windMarginPerMs: 0, windMarginMaxM: 5 }],
+        ['m05', '풍속당 0.5m (최대 10)', { windMarginPerMs: 0.5, windMarginMaxM: 10 }],
+        ['m1', '풍속당 1m (최대 15)', { windMarginPerMs: 1, windMarginMaxM: 15 }],
+      ] as const
+    ).map(([id, label, traffic]) => ({
+      id,
+      label,
+      config: { wind: { envelopeGustRatio: 0.85 }, traffic },
+      load: { kind: 'PEAK', ordersPerMin: 5 } as const,
+      orderMin: 15,
+      drainMin: 60,
+      weather: { windMeanMs: 6, gustiness: 0.3, windFromDeg: 270 },
     })),
   },
 ];

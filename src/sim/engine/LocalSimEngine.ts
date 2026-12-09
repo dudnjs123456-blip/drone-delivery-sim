@@ -60,6 +60,7 @@ import {
 import { pointInPolygon } from '../util/geometry';
 import type { BalconyDock, Dock, Drone, DroneRole, FleetMode, FlightPhase, MapData, Order, RouteInfo, Station, Vec3, WindState } from '../types';
 import { Rng } from '../util/rng';
+import { kmhToMs } from '../util/units';
 import {
   CALM,
   type WakeZone,
@@ -195,6 +196,9 @@ interface Mission {
   padWaitKey?: string | null;
   /** 패드를 기다리기 시작한 시각 (s) */
   padWaitSince?: number | null;
+  /** 바람 속 지상 대기로 미룬 시간 (s) */
+  groundHeldSec?: number;
+  groundHeld?: boolean;
   loading: boolean;
   payloadKg: number;
 }
@@ -230,9 +234,11 @@ interface Candidate {
   padIndex: number;
   dockPadIndex: number;
   dockPad: Vec3;
+  /** 경로 위 최대 예상 돌풍 (m/s), 바람 서명별 캐시 */
+  maxGust?: { sig: string; ms: number };
 }
 
-type ScheduleResult = { ok: true } | { ok: false; reason: 'battery' | 'traffic' | 'route'; detail: string };
+type ScheduleResult = { ok: true } | { ok: false; reason: 'battery' | 'traffic' | 'route' | 'weather'; detail: string };
 
 const AIRBORNE: ReadonlySet<FlightPhase> = new Set(['TAKEOFF', 'CRUISE', 'DESCEND', 'RETURN', 'HOLD']);
 
@@ -291,6 +297,8 @@ export class LocalSimEngine implements SimEngine {
   private violationEvents = 0;
   private missionsScheduled = 0;
   private tacticalHolds = 0;
+  /** 바람 속 지상 대기로 출발을 미룬 임무 수 */
+  private groundHolds = 0;
   private trafficDelaySumSec = 0;
   private altitudeShifted = 0;
 
@@ -328,6 +336,8 @@ export class LocalSimEngine implements SimEngine {
   private balconyUnreachable = 0;
   /** 주문별로 목적지 경로가 처음 없었던 시각 (경로가 생기면 지운다) */
   private noRouteSince = new Map<string, number>();
+  /** 주문별로 바람(기체 한계) 때문에 처음 못 띄운 시각 */
+  private weatherWaitSince = new Map<string, number>();
   /** 배달앱 연동 주문 유입 (설정은 초기화해도 유지) */
   private feed = { on: false, peakPerMin: 5, startHour: 12, nextStep: 0, received: 0 };
   private feedRng = new Rng(1);
@@ -413,6 +423,7 @@ export class LocalSimEngine implements SimEngine {
     this.balconyFallbacks = 0;
     this.balconyUnreachable = 0;
     this.noRouteSince.clear();
+    this.weatherWaitSince.clear();
     this.incidents = [];
     this.incidentSeq = 0;
     this.feedRng = new Rng(seed * 6007 + 3);
@@ -433,6 +444,7 @@ export class LocalSimEngine implements SimEngine {
     this.violationEvents = 0;
     this.missionsScheduled = 0;
     this.tacticalHolds = 0;
+    this.groundHolds = 0;
     this.trafficDelaySumSec = 0;
     this.altitudeShifted = 0;
     this.wind = { fromDirRad: 0, meanSpeed: 0, gustSpeed: 0 };
@@ -812,7 +824,7 @@ export class LocalSimEngine implements SimEngine {
     // 드론 스루는 격납고 칸에서 싣고, 출발 1칸 전에 패드로 옮긴다 (패드는 이착륙에만 쓴다)
     if (m.progress.stage === 'SCHEDULED' && !m.loading && step >= m.loadStartStep && m.bay) this.startLoading(rt, false);
     if (m.progress.stage === 'SCHEDULED' && m.bay && m.loading && !m.onPad && step >= m.legs.departStep - this.stepsPerSlot) {
-      if (this.tryLockPad(m.dockPad, d.id)) {
+      if (!this.groundHold(rt) && this.tryLockPad(m.dockPad, d.id)) {
         m.onPad = true;
         d.taxi = { from: clone(d.position), to: clone(m.dockPad), start: this.time, end: this.time + this.stepsPerSlot * this.dt * 0.9 };
         d.position = clone(m.dockPad);
@@ -824,7 +836,7 @@ export class LocalSimEngine implements SimEngine {
       }
     }
     if (m.progress.stage === 'SCHEDULED' && !m.loading && step >= m.loadStartStep) {
-      if (this.tryLockPad(m.dockPad, d.id)) this.startLoading(rt, true);
+      if (!this.groundHold(rt) && this.tryLockPad(m.dockPad, d.id)) this.startLoading(rt, true);
       else {
         // 패드에 아직 다른 드론이 있다: 출발을 2초 미룬다
         const shift = this.stepsPerSlot * 2;
@@ -2269,6 +2281,18 @@ export class LocalSimEngine implements SimEngine {
           rt.drone.swapUntil = this.time + this.config.drone.batterySwapSec;
           continue;
         }
+        if (res.reason === 'weather') {
+          // 모든 경로가 기체 한계를 넘는다: 땅에서 기다리고, 오래가면 라이더로 (운항 중단과 같은 기준)
+          const since = this.weatherWaitSince.get(orderId) ?? this.time;
+          if (!this.weatherWaitSince.has(orderId)) this.log('warn', `주문 ${o.id}: ${res.detail} — 지상 대기`);
+          this.weatherWaitSince.set(orderId, since);
+          if (this.time - since >= this.config.rider.fallbackAfterSec) {
+            this.weatherWaitSince.delete(orderId);
+            this.toRider(o, '바람이 기체 한계를 넘음');
+            routedAway = true;
+            break;
+          }
+        }
         if (res.reason === 'route' && o.dropoff === 'BALCONY') {
           // 발코니 진입점까지 길이 없다 (주변 건물 등): 지도 형태로 정해지므로 다시 시도해도 같다 → 스테이션으로
           o.dropoff = 'STATION';
@@ -2294,6 +2318,7 @@ export class LocalSimEngine implements SimEngine {
       if (assigned) {
         this.retryAt.delete(orderId);
         this.noRouteSince.delete(orderId);
+        this.weatherWaitSince.delete(orderId);
       } else if (!routedAway) remaining.push(orderId);
     }
     this.queue = remaining;
@@ -2676,6 +2701,29 @@ export class LocalSimEngine implements SimEngine {
   }
 
   /** 건물 옆면 안전 여유(경로 탐색과 같은 값) 밖인지 */
+  /**
+   * 바람 속 지상 대기: 출발 드론이 도크 패드를 잡기 직전에 본다.
+   * 내 도크 패드에 내리려고 기다리는 드론이 있으면(착륙 우선) 또는 목적지 패드에 이미 대기 드론이 있으면 땅에서 기다린다.
+   * 한 임무에서 groundHoldMaxSec 를 넘으면 그냥 출발한다 (무한 대기 방지).
+   */
+  private groundHold(rt: DroneRuntime): boolean {
+    const max = this.config.traffic.groundHoldMaxSec;
+    const m = rt.mission!;
+    if (max <= 0 || !this.windy() || (m.groundHeldSec ?? 0) >= max) return false;
+    const last = m.legs.out[m.legs.out.length - 1];
+    const dest = last ? last.waypoints[last.waypoints.length - 1] : null;
+    const home = this.padKey(m.dockPad);
+    const destKey = dest ? this.padKey(dest) : null;
+    const waiting = this.runtimes.some((o) => o !== rt && o.mission?.padWait && (o.mission.padWaitKey === home || o.mission.padWaitKey === destKey));
+    if (!waiting) return false;
+    m.groundHeldSec = (m.groundHeldSec ?? 0) + 2 * this.stepsPerSlot * this.dt;
+    if (!m.groundHeld) {
+      m.groundHeld = true;
+      this.groundHolds++;
+    }
+    return true;
+  }
+
   /**
    * 패드를 못 잡았을 때 기다릴 자리. 패드는 한 줄(동서)로 놓여 있으므로 남북 쪽(들어온 쪽 먼저)을 우선하고,
    * 같은 패드를 이미 기다리는 드론과는 이격 거리 이상 떨어진 칸을 고른다 (모두 한 점에 모여 서로 양보하지 않게).
@@ -3119,6 +3167,9 @@ export class LocalSimEngine implements SimEngine {
     for (let s = 0; s <= maxDelay + 1e-9; s += t.delayStepSec) delaySlots.push(Math.round(s / t.slotSec));
     const cruise = this.config.altitude.cruiseM;
     let alts: readonly (readonly [number, number])[] = this.useReservations ? t.altitudePairsM : [[cruise, cruise]];
+    // 기체 한계를 쓰고 바람이 있으면 낮은 고도도 후보로 (높은 고도가 한계를 넘을 때 쓴다)
+    const envelope = this.envelopeLimitMs();
+    if (envelope !== null && this.useReservations && this.weather!.windMeanMs > 0.5) alts = [...alts, ...t.windyAltitudePairsM];
     if (balcony) {
       // 고층 발코니: 순항 고도가 진입 높이보다 (수직 여유만큼) 높아야 한다
       const need = this.layerAbove(balcony.approach.z + this.config.pathfinding.verticalClearanceM);
@@ -3140,6 +3191,7 @@ export class LocalSimEngine implements SimEngine {
     const rate = batteryRateFactor(cruiseWind, this.weather!, this.config) / this.config.drone.enduranceSec;
     let sawRoute = false;
     let batteryShort = false;
+    let tooWindy = false;
     for (const delay of delaySlots) {
       const departSlot = baseSlot + delay;
       const departStep = departSlot * this.stepsPerSlot;
@@ -3149,6 +3201,10 @@ export class LocalSimEngine implements SimEngine {
             const c = candidate(alt, dp, p);
             if (!c) continue;
             sawRoute = true;
+            if (envelope !== null && this.candidateMaxGust(c) > envelope) {
+              tooWindy = true;
+              continue;
+            }
             const need = c.pred.airborneSteps * this.dt * rate * this.config.drone.batterySafetyFactor + this.config.drone.batteryReserve;
             if (rt.drone.battery < need) {
               batteryShort = true;
@@ -3177,8 +3233,53 @@ export class LocalSimEngine implements SimEngine {
       }
     }
     if (!sawRoute) return { ok: false, reason: 'route', detail: `${station.name ?? station.id} 까지 경로가 없습니다` };
+    if (tooWindy && !batteryShort && delaySlots.length > 0 && this.allTooWindy(alts, dPads.length, pads.length, candidate, envelope!))
+      return { ok: false, reason: 'weather', detail: `${station.name ?? station.id} 까지 모든 경로가 기체 한계(돌풍 ${envelope!.toFixed(1)}m/s)를 넘습니다` };
     if (batteryShort) return { ok: false, reason: 'battery', detail: `${rt.drone.id} 배터리 부족` };
     return { ok: false, reason: 'traffic', detail: '혼잡: 예약 가능한 출발 시각이 없습니다' };
+  }
+
+  /** 기체 한계 돌풍 (m/s). 끔이면 null */
+  private envelopeLimitMs(): number | null {
+    const r = this.config.wind.envelopeGustRatio;
+    return r === null ? null : r * kmhToMs(this.config.drone.maxAirspeedKmh);
+  }
+
+  /** 경로(편도·복귀) 위 최대 예상 돌풍: 20m 간격으로 평균 바람(고도 시어·빌딩풍)을 재고 돌풍 계수를 곱한다 */
+  private candidateMaxGust(c: Candidate): number {
+    if (c.maxGust && c.maxGust.sig === this.windSig) return c.maxGust.ms;
+    const w = this.weather!;
+    let max = 0;
+    for (const path of [c.outPath, c.backPath]) {
+      for (let i = 0; i + 1 < path.length; i++) {
+        const a = path[i];
+        const b = path[i + 1];
+        const n = Math.max(1, Math.ceil(Math.hypot(b.x - a.x, b.y - a.y, b.z - a.z) / 20));
+        for (let k = 0; k <= n; k++) {
+          const p = { x: a.x + ((b.x - a.x) * k) / n, y: a.y + ((b.y - a.y) * k) / n, z: a.z + ((b.z - a.z) * k) / n };
+          const v = meanWindAt(p, w, this.zones, this.config);
+          max = Math.max(max, Math.hypot(v.x, v.y));
+        }
+      }
+    }
+    const ms = max * (1 + this.config.wind.envelopeGustPerGustiness * w.gustiness);
+    c.maxGust = { sig: this.windSig, ms };
+    return ms;
+  }
+
+  /** 출발 시각과 관계없이 모든 후보가 바람 때문에 막혔나 (혼잡과 구분) */
+  private allTooWindy(
+    alts: readonly (readonly [number, number])[],
+    nDock: number,
+    nPads: number,
+    candidate: (alt: readonly [number, number], dp: number, p: number) => Candidate | null,
+    limit: number,
+  ): boolean {
+    for (const alt of alts) for (let dp = 0; dp < nDock; dp++) for (let p = 0; p < nPads; p++) {
+      const c = candidate(alt, dp, p);
+      if (c && this.candidateMaxGust(c) <= limit) return false;
+    }
+    return true;
   }
 
   private buildCandidate(
@@ -3383,6 +3484,7 @@ export class LocalSimEngine implements SimEngine {
       altitudeShiftRatio: this.missionsScheduled ? this.altitudeShifted / this.missionsScheduled : 0,
       queuedOrders: this.queue.length,
       tacticalHolds: this.tacticalHolds,
+      groundHolds: this.groundHolds,
     };
   }
 

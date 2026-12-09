@@ -82,6 +82,8 @@ export interface TrafficStats {
   queuedOrders: number;
   /** 비행 중 근접 회피로 잠깐 멈춘 횟수 */
   tacticalHolds: number;
+  /** 바람 속 지상 대기로 출발을 미룬 임무 수 */
+  groundHolds: number;
 }
 
 export interface PhaseChange {

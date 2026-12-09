@@ -92,6 +92,13 @@ export interface SimConfig {
     wakeGustAmplify: number;
     /** 날씨를 바꿀 때 서서히 바뀌는 시간 (s) */
     rampSec: number;
+    /**
+     * 기체 한계 (경로별): 경로 위 최대 예상 돌풍(고도 시어·빌딩풍 포함)이 최대 대기 속도 × 이 비율을 넘는 경로는 쓰지 않는다.
+     * null = 끔 (지상 10m 기준 운항 중단만 본다)
+     */
+    envelopeGustRatio: number | null;
+    /** 예상 돌풍 = 평균 × (1 + 이 값 × 돌풍 세기) */
+    envelopeGustPerGustiness: number;
   };
   weather: {
     /** 강수 1mm/h 당 배터리 소모 증가 비율 */
@@ -178,6 +185,13 @@ export interface SimConfig {
     tacticalHoldSec: number;
     /** 근접 예측 시간 (s): 이 시간 안에 가까워질 쌍을 미리 피한다 */
     tacticalLookaheadSec: number;
+    /** 바람이 있을 때만 추가로 쓰는 낮은 고도 쌍 (순항 고도 바람이 기체 한계를 넘으면 낮게 난다) */
+    windyAltitudePairsM: readonly (readonly [number, number])[];
+    /**
+     * 바람 속 지상 대기: 내 도크 패드에 내리려고 기다리는 드론이 있거나 목적지 패드에 대기 드론이 있으면
+     * 패드를 잡지 않고 땅에서 기다린다 (공중 대기는 배터리를 태운다). 한 임무에서 최대 이 시간 (s), 0 = 끔
+     */
+    groundHoldMaxSec: number;
     /** 바람이 불 때 비행 중 드론의 남은 예약을 다시 계산하는 주기 (s) */
     windRereserveSec: number;
     /** 출발 지연 후보 간격과 최대값 (s) */
@@ -301,6 +315,9 @@ export const defaultConfig: SimConfig = {
     wakeAmplify: 1.4,
     wakeGustAmplify: 2,
     rampSec: 20,
+    // 경로별 기체 한계: 순항 고도 예상 돌풍 ≤ 최대 대기 속도의 85%. 6m/s 에서 약 40%, 8m/s 에서 전부 라이더로
+    envelopeGustRatio: 0.85,
+    envelopeGustPerGustiness: 1.5,
   },
   weather: {
     batteryRainPerMmH: 0.015,
@@ -347,11 +364,18 @@ export const defaultConfig: SimConfig = {
     ],
     retryAfterSec: 5,
     windMarginBaseM: 0,
-    windMarginPerMs: 0,
-    windMarginMaxM: 5,
+    // 바람 속 예약 여유: 6m/s 시드 20개에서 0 → 1m/풍속 으로 추락 1.6→0.3, 근접 회피 정지 1745→621 (무풍에는 영향 없음)
+    windMarginPerMs: 1,
+    windMarginMaxM: 15,
     tacticalExtraM: 2,
     tacticalHoldSec: 3,
     tacticalLookaheadSec: 8,
+    windyAltitudePairsM: [
+      [30, 60],
+      [40, 70],
+      [50, 80],
+    ],
+    groundHoldMaxSec: 0,
     windRereserveSec: 10,
     delayStepSec: 5,
     maxDepartureDelaySec: 180,

@@ -29,6 +29,18 @@ export interface ExperimentCondition {
   weather?: Partial<WeatherState>;
   /** 조리·포장·운반 시간 배율 (기본 1 = 실제) */
   firstMileScale?: number;
+  /** 설정 일부 덮어쓰기 (운영 정책 비교용). 섹션 단위로 합친다 */
+  config?: ConfigPatch;
+}
+
+export type ConfigPatch = { [K in keyof SimConfig]?: Partial<SimConfig[K]> };
+
+/** 기본 설정에 섹션 단위로 덮어쓴다 (원본은 바꾸지 않는다) */
+export function withConfig(base: SimConfig, patch?: ConfigPatch): SimConfig {
+  if (!patch) return base;
+  const out = { ...base } as Record<string, unknown>;
+  for (const [k, v] of Object.entries(patch)) out[k] = { ...(base as unknown as Record<string, object>)[k], ...v };
+  return out as unknown as SimConfig;
 }
 
 export interface ExperimentSpec {
@@ -60,6 +72,12 @@ export interface RunMetrics {
   crashes: number;
   violations: number;
   nearMisses: number;
+  /** 비상착륙 */
+  emergencyLandings: number;
+  /** 근접 회피로 멈춘 횟수 */
+  tacticalHolds: number;
+  /** 바람 속 지상 대기로 출발을 미룬 임무 */
+  groundHolds: number;
   /** 엔진을 돌린 실제 시간 (ms) */
   wallMs: number;
 }
@@ -91,6 +109,9 @@ export const METRICS: MetricDef[] = [
   { key: 'crashes', label: '추락', unit: '회', better: 'low', digits: 1 },
   { key: 'violations', label: '이격 위반', unit: '회', better: 'low', digits: 1 },
   { key: 'nearMisses', label: '근접(NMAC)', unit: '회', better: 'low', digits: 1 },
+  { key: 'emergencyLandings', label: '비상착륙', unit: '회', better: 'low', digits: 1 },
+  { key: 'tacticalHolds', label: '근접 회피 정지', unit: '회', better: 'low', digits: 0 },
+  { key: 'groundHolds', label: '지상 대기 임무', unit: '건', better: 'low', digits: 1 },
 ];
 
 const groupMin = (segAvg: Partial<Record<string, number>>, label: string): number | null => {
@@ -107,6 +128,7 @@ const groupMin = (segAvg: Partial<Record<string, number>>, label: string): numbe
 export function runOnce(map: MapData, config: SimConfig, cond: ExperimentCondition, seed: number, onProgress?: (fraction: number) => void): RunMetrics {
   const t0 = typeof performance !== 'undefined' ? performance.now() : Date.now();
   const e = new LocalSimEngine();
+  config = withConfig(config, cond.config);
   e.load(map, config, seed);
   // 드론 배치를 바꾸는 명령은 처음부터 다시 시작하므로 먼저 보낸다
   if (cond.fleetMode) e.dispatch({ type: 'SET_FLEET_MODE', mode: cond.fleetMode });
@@ -159,6 +181,9 @@ export function runOnce(map: MapData, config: SimConfig, cond: ExperimentConditi
     crashes: s.safety.crashes,
     violations: s.traffic.violationEvents,
     nearMisses: s.safety.nearMisses,
+    emergencyLandings: s.safety.emergencyLandings,
+    tacticalHolds: s.traffic.tacticalHolds,
+    groundHolds: s.traffic.groundHolds,
     wallMs: (typeof performance !== 'undefined' ? performance.now() : Date.now()) - t0,
   };
 }
