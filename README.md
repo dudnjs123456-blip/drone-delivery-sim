@@ -448,12 +448,31 @@ npm run weather:build    # 시뮬레이터용 시간별 표 → src/data/weather
 npm run experiment -- real-days --seeds 8 --map virtual   # real-forecast, real-gust 도 있음
 ```
 
+## 동성로 실시간 날씨 (M13)
+
+시뮬레이터 위치를 **대구 동성로**(35.8690, 128.5958, 반경 400m, OpenStreetMap 건물 892·도로 213)로 옮기고, 그 위치의 **지금 날씨를 10분마다 받아** 시뮬레이터에 넣습니다. 화면 시각(해·하늘·불빛)도 지금 한국 시각으로 맞춥니다.
+
+- 날씨 탭 위쪽 **실시간 날씨** — 실제 지도(OSM)면 처음부터 켜져 있습니다. 날씨 버튼·슬라이더를 만지거나 과거 날씨 재생을 시작하면 꺼집니다 (10분 뒤 덮어쓰지 않게).
+- 서버 경로 `GET /api/weather/live?lat=&lon=` (키는 서버에만, 같은 격자 5분 캐시)
+  1. `KMA_SERVICE_KEY` 가 있으면 **기상청 초단기실황**(지금, 5km 격자 정각 분석값, 매시 40분 발표) + **초단기예보**(6시간)를 위경도 → 동네예보 격자(동성로 = 89, 90)로 받습니다.
+  2. 없거나 실패하면 **Open-Meteo 예보**(기상청 자료 아님)로 대신하고 화면에 이유를 표시합니다. Open-Meteo 의 기상청 모델(LDPS·GDPS)은 현재 값이 비어 있어 쓸 수 없었습니다.
+- 돌풍: 기상청 초단기 자료에는 돌풍이 없어 도시 전형 돌풍 계수 1.9 (M12 와 같음). Open-Meteo 는 돌풍 값이 있어 비율로 씁니다.
+- 앞으로 시간별 예보는 표시만 합니다. 시뮬레이션 배속(5·20배)이 실제 시간과 달라 엔진 예보로 걸면 어긋나므로, 실제 시각 기준으로 다시 받습니다.
+- 동성로는 아파트가 5동뿐인 상업지라 집 배송지가 적고, 가게 4곳 모두 옥상이 좁아 공용 도크를 함께 씁니다. 실제로는 대구공항(K2) 관제권이라 비행 승인이 필요합니다.
+
+**기상청 키 넣기**: [공공데이터포털](https://www.data.go.kr)에서 "기상청_단기예보 ((구)_동네예보) 조회서비스" 활용 신청 → 일반 인증키를 `.env.local` 에 `KMA_SERVICE_KEY=...` (`.env.example` 참고) → `npm run dev` 다시 시작.
+
+```bash
+npm run import-map -- --preset dongseongno   # 동성로 지도 다시 받기 (Overpass 서버 4곳 순서대로 시도)
+npm run import-map -- --use suseong          # 수성못 지도로 되돌리기
+```
+
 ## 실행
 
 ```bash
 npm install
 npm run dev        # http://localhost:3000
-npm test           # Vitest (193개)
+npm test           # Vitest (205개)
 npm run experiment -- --list   # 다중 시드 실험 (CLI)
 npm run typecheck
 npm run lint

@@ -12,10 +12,11 @@ export const ATTRIBUTION = '© OpenStreetMap contributors (ODbL)';
 export const PRESETS = {
   suseong: { lat: 35.8315, lon: 128.6185, half: 400, name: '대구 수성못 주변 (OSM)' },
   beomeo: { lat: 35.8585, lon: 128.6255, half: 400, name: '대구 범어동 (OSM)' },
+  dongseongno: { lat: 35.869, lon: 128.5958, half: 400, name: '대구 동성로 (OSM)' },
 };
 
 /** 대구 프리셋: 실제로는 대구공항(K2) 관제권 안이지만 OSM 에는 없다 */
-export const DAEGU_PRESETS = new Set(['suseong', 'beomeo']);
+export const DAEGU_PRESETS = new Set(['suseong', 'beomeo', 'dongseongno']);
 
 const FLOOR_M = 3;
 const MIN_AREA_M2 = 20;

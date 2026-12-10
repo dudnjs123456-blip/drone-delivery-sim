@@ -19,7 +19,7 @@ const ROOT = join(dirname(fileURLToPath(import.meta.url)), '..');
 const MAPS_DIR = join(ROOT, 'src', 'data', 'maps');
 const RAW_DIR = join(ROOT, 'data-raw');
 const INDEX = join(MAPS_DIR, 'index.ts');
-const SERVERS = ['https://overpass-api.de/api/interpreter', 'https://overpass.kumi.systems/api/interpreter'];
+const SERVERS = ['https://overpass-api.de/api/interpreter', 'https://overpass.private.coffee/api/interpreter', 'https://maps.mail.ru/osm/tools/overpass/api/interpreter', 'https://overpass.kumi.systems/api/interpreter'];
 
 function parseArgs(argv) {
   const a = {};

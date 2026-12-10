@@ -44,3 +44,5 @@ next-env.d.ts
 
 # OSM 원본 (npm run import-map 이 저장)
 /data-raw/
+
+!.env.example

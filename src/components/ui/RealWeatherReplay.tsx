@@ -3,6 +3,8 @@
 import { useEffect, useMemo, useState } from 'react';
 import { availableDates, daySummaries, replaySteps, type GustMode, type RealSource, type RealWeatherData } from '@/sim/weather/realWeather';
 import { useSimStore } from '@/store/simStore';
+import { useLiveWeatherStore } from '@/store/liveWeatherStore';
+import { useViewStore } from '@/store/viewStore';
 
 const SCALES = [
   { sec: 3600, label: '실제 속도 (1시간 = 1시간)' },
@@ -45,7 +47,11 @@ export function RealWeatherReplay() {
 
   const play = () => {
     if (!preview.length) return setMsg('그 시각 자료가 없습니다');
+    useLiveWeatherStore.getState().setOn(false);
     setWeather(preview[0].state, 10);
+    // 화면 시각(해·하늘)을 재생 시각에 맞춘다. 배속을 높였으면 시각 흐름은 끈다
+    const t = useSimStore.getState().time;
+    useViewStore.getState().setClock(scale === 3600 ? { startHour: hour - t / 3600, flowing: true } : { startHour: hour, flowing: false });
     for (const st of preview.slice(1)) schedule((st.atSec / 3600) * scale, st.state, st.label);
     setMsg(`${preview[0].label} 부터 ${preview.length}시간 재생`);
   };

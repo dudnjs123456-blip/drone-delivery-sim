@@ -25,6 +25,7 @@ import { Minimap } from './ui/Minimap';
 import { OpsPanel } from './ui/OpsPanel';
 import { SimControls } from './ui/SimControls';
 import { ViewControls } from './ui/ViewControls';
+import { LiveWeatherSync } from './ui/LiveWeatherPanel';
 
 // WebGL 은 브라우저에서만 동작하므로 3D 캔버스는 SSR 에서 제외한다
 /** 도크 짧은 이름: "치킨집 드론 스루" → "치킨집" */
@@ -193,6 +194,7 @@ export default function SimApp() {
       <LabelLayer labels={labels} visible={showLabels} />
       {viewMode === 'FPV' && <FpvHud />}
       <EventToasts />
+      <LiveWeatherSync />
       <FollowChip />
       <DeliveryDirector />
       <ControlCenter />

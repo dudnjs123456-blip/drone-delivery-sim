@@ -5,10 +5,12 @@ import { defaultConfig } from '@/sim/config';
 import { WEATHER_PRESETS, type WeatherState } from '@/sim/wind/weather';
 import { msToKmh } from '@/sim/util/units';
 import { useSimStore } from '@/store/simStore';
+import { useLiveWeatherStore } from '@/store/liveWeatherStore';
 import { useViewStore } from '@/store/viewStore';
 import { isAirborne } from '../phase';
 import { formatClock } from './SimControls';
 import { RealWeatherReplay } from './RealWeatherReplay';
+import { LiveWeatherPanel } from './LiveWeatherPanel';
 
 const DIRS = ['북', '북북동', '북동', '동북동', '동', '동남동', '남동', '남남동', '남', '남남서', '남서', '서남서', '서', '서북서', '북서', '북북서'];
 export const dirName = (fromDeg: number) => DIRS[Math.round((((fromDeg % 360) + 360) % 360) / 22.5) % 16];
@@ -103,8 +105,13 @@ function Now() {
 
 function Controls() {
   const w = useSimStore((s) => s.weather);
-  const setWeather = useSimStore((s) => s.setWeather);
+  const setWeatherRaw = useSimStore((s) => s.setWeather);
   const setAuto = useSimStore((s) => s.setWeatherAuto);
+  // 손으로 바꾸면 실시간 반영은 끈다 (10분 뒤 덮어쓰지 않게)
+  const setWeather: typeof setWeatherRaw = (w2, ramp) => {
+    useLiveWeatherStore.getState().setOn(false);
+    setWeatherRaw(w2, ramp);
+  };
   const t = w.target;
   const slider = (label: string, key: keyof WeatherState, min: number, max: number, step: number, fmt: (v: number) => string) => (
     <label className="grid grid-cols-[5.5rem_1fr_3.5rem] items-center gap-1.5 text-[11px] text-slate-600">
@@ -336,6 +343,7 @@ export function WeatherPanel() {
   return (
     <div className="space-y-2">
       <Now />
+      <LiveWeatherPanel />
       <Impacts />
       <Controls />
       <PerDrone />

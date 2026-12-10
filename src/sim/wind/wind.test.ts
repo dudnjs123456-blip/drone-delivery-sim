@@ -187,5 +187,5 @@ describe('엔진: 날씨 영향', () => {
     expect(s.safety.crashes).toBe(0);
     expect(s.traffic.violationEvents).toBe(0);
     expect(minD).toBe(Infinity);
-  }, 120_000);
+  }, 300_000); // 활성 지도(동성로, 건물 많음)에서 다른 테스트와 같이 돌면 2분을 넘는다
 });
