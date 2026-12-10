@@ -97,7 +97,7 @@ describe('/api/weather/live', () => {
 
   it('키가 없으면 Open-Meteo 로 대신하고 알린다, 잘못된 위치는 400', async () => {
     vi.stubEnv('KMA_SERVICE_KEY', '');
-    const fetchMock = vi.fn(async (_url: string) => new Response(JSON.stringify({ current: { time: '2026-12-10T15:30', wind_speed_10m: 2, wind_direction_10m: 90 }, hourly: { time: [] } })));
+    const fetchMock = vi.fn<(url: string) => Promise<Response>>(async () => new Response(JSON.stringify({ current: { time: '2026-12-10T15:30', wind_speed_10m: 2, wind_direction_10m: 90 }, hourly: { time: [] } })));
     vi.stubGlobal('fetch', fetchMock);
     const { GET } = await import('../../app/api/weather/live/route');
     const r = await GET(new Request('http://x/api/weather/live?lat=35.869&lon=128.5958'));
