@@ -2,11 +2,57 @@
  * 미리 정해 둔 실험. 첫 번째 조건이 기준이고, 나머지는 기준과 비교한다.
  * 모든 조건은 같은 시드 목록으로 돌므로 주문이 들어오는 패턴이 같다 (공통 난수).
  */
-import type { ExperimentSpec } from './runExperiment';
+import type { ExperimentCondition, ExperimentSpec } from './runExperiment';
+import { DAEGU_WEATHER } from '../../data/weather';
+import { daySummaries, hourIndex, windiestHour, type RealWeatherSpec } from '../weather/realWeather';
 
 const PEAK2 = { kind: 'PEAK', ordersPerMin: 2 } as const;
 /** M11 이전 예약 여유 (바람과 무관하게 0) */
 const OLD_MARGIN = { windMarginPerMs: 0, windMarginMaxM: 5 } as const;
+
+/** 실제 날씨 실험에 쓸 날짜·시각: 자료에서 고른다 (자료를 다시 받으면 바뀔 수 있음) */
+const REAL = (() => {
+  const D = DAEGU_WEATHER;
+  const days = daySummaries(D);
+  const byWind = [...days].sort((a, b) => b.maxWs - a.maxWs);
+  // 낮(10~20시) 시각 중 조건에 맞고 score 가 가장 큰 것
+  const pick = (ok: (o: number, f: number, r: number) => boolean, score: (o: number, f: number, r: number) => number) => {
+    let best: { date: string; startHour: number } | null = null;
+    let bestScore = -Infinity;
+    for (const { date } of days) {
+      for (let h = 10; h <= 20; h++) {
+        const i = hourIndex(D, date, h);
+        const o = D.ws[i];
+        const f = D.fws[i];
+        if (o == null || f == null) continue;
+        const r = D.prcp[i] ?? 0;
+        if (ok(o, f, r) && score(o, f, r) > bestScore) [best, bestScore] = [{ date, startHour: h }, score(o, f, r)];
+      }
+    }
+    return best ?? { date: days[0].date, startHour: 12 };
+  };
+  return {
+    typical: { date: byWind[Math.floor(byWind.length / 2)].date, startHour: 12 },
+    windy: { date: byWind[0].date, startHour: windiestHour(D, byWind[0].date) },
+    rainy: pick((_o, _f, r) => r > 0, (_o, _f, r) => r),
+    /** 운항 판단 경계 (관측 4.5~5.5m/s) 중 예보와 가장 비슷한 시각 둘 */
+    border: [0, 1].map((k) => pick((o, f) => o >= 4.5 && o <= 5.5 && (k === 0 ? f >= o : f < o), (o, f) => -Math.abs(f - o))),
+    /** 놓침: 예보는 잔잔(≤3.5)했는데 관측은 강풍 */
+    miss: pick((o, f) => f <= 3.5, (o, f) => o - f),
+    /** 오경보: 예보는 강풍이었는데 관측은 잔잔(≤3) */
+    falseAlarm: pick((o) => o <= 3, (o, f) => f - o),
+  };
+})();
+
+const realCond = (id: string, label: string, realWeather: RealWeatherSpec): ExperimentCondition => ({
+  id,
+  label,
+  realWeather,
+  load: { kind: 'PEAK', ordersPerMin: 5 },
+  orderMin: 15,
+  drainMin: 60,
+});
+const at = (r: { date: string; startHour: number }) => `${r.date.slice(5)} ${r.startHour}시`;
 
 export const EXPERIMENTS: ExperimentSpec[] = [
   {
@@ -102,6 +148,50 @@ export const EXPERIMENTS: ExperimentSpec[] = [
       drainMin: 60,
       weather: { windMeanMs: 6, gustiness: 0.3, windFromDeg: 270 },
     })),
+  },
+  {
+    id: 'real-days',
+    title: '실제 날씨 재생 (대구 ASOS 관측)',
+    question: '2025년 대구의 평범한 날 낮, 운항 판단 경계의 바람, 가장 센 바람, 가장 센 비 — 실제 관측 날씨에서 운영이 얼마나 버티나',
+    conditions: [
+      realCond('typical', `평범한 날 ${at(REAL.typical)}`, REAL.typical),
+      realCond('border', `경계 바람 ${at(REAL.border[0])}`, REAL.border[0]),
+      realCond('windy', `최강풍 ${at(REAL.windy)}`, REAL.windy),
+      realCond('rainy', `최다 강수 ${at(REAL.rainy)}`, REAL.rainy),
+    ],
+  },
+  {
+    id: 'real-forecast',
+    title: '예보를 믿고 돌렸다면 (관측 vs 하루 전 LDPS 예보)',
+    question: '예보가 맞은 시각·놓친 시각·오경보 시각을 관측 / 예보 / 보정 예보로 돌려, 예보 오차가 운영 결과 예측을 얼마나 틀리게 하나',
+    conditions: (
+      [
+        ['ok', '경계·예보 맞음', REAL.border[0]],
+        ['miss', '놓침', REAL.miss],
+        ['fa', '오경보', REAL.falseAlarm],
+      ] as const
+    ).flatMap(([key, name, r]) =>
+      (
+        [
+          ['obs', '관측'],
+          ['fcst', '예보'],
+          ['fcst-qm', '보정 예보'],
+        ] as const
+      ).map(([src, sname]) => realCond(`${key}-${src}`, `${name} ${at(r)} ${sname}`, { ...r, source: src })),
+    ),
+  },
+  {
+    id: 'real-gust',
+    title: '실제 날씨의 돌풍 가정 민감도',
+    question: '관측 돌풍이 없어 모델 돌풍 비율(과대 경향)과 도시 전형값(1.9) 중 무엇을 쓰느냐에 따라, 운항 판단 경계 바람에서 결과가 얼마나 달라지나',
+    conditions: REAL.border.flatMap((r, k) =>
+      (
+        [
+          ['urban', '도시 전형 1.9'],
+          ['model', '모델 돌풍'],
+        ] as const
+      ).map(([gust, name]) => realCond(`b${k + 1}-${gust}`, `${at(r)} ${name}`, { ...r, gust })),
+    ),
   },
 ];
 

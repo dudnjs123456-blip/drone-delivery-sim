@@ -7,6 +7,8 @@ import type { SimConfig } from '../config';
 import { LocalSimEngine } from '../engine/LocalSimEngine';
 import type { FleetMode, MapData } from '../types';
 import type { WeatherState } from '../wind/weather';
+import { replaySteps, type RealWeatherSpec } from '../weather/realWeather';
+import { DAEGU_WEATHER } from '../../data/weather';
 import { type Diff, type Summary, pairedDiff, summarize } from './stats';
 
 export type OrderLoad =
@@ -27,6 +29,8 @@ export interface ExperimentCondition {
   fleetSize?: number;
   balconyShare?: number;
   weather?: Partial<WeatherState>;
+  /** 실제 날씨 재생 (대구 ASOS). 시작 시각의 날씨로 시작해 1시간마다 다음 시각 날씨로 바뀐다. weather 보다 우선. */
+  realWeather?: RealWeatherSpec;
   /** 조리·포장·운반 시간 배율 (기본 1 = 실제) */
   firstMileScale?: number;
   /** 설정 일부 덮어쓰기 (운영 정책 비교용). 섹션 단위로 합친다 */
@@ -135,7 +139,13 @@ export function runOnce(map: MapData, config: SimConfig, cond: ExperimentConditi
   if (cond.fleetSize !== undefined) e.dispatch({ type: 'SET_FLEET_SIZE', size: cond.fleetSize });
   if (cond.balconyShare !== undefined) e.dispatch({ type: 'SET_BALCONY_SHARE', share: cond.balconyShare });
   if (cond.firstMileScale !== undefined) e.dispatch({ type: 'SET_FIRST_MILE_SCALE', scale: cond.firstMileScale });
-  if (cond.weather) e.dispatch({ type: 'SET_WEATHER', weather: cond.weather, rampSec: 0 });
+  const warm = cond.weather || cond.realWeather ? 5 : 0;
+  if (cond.realWeather) {
+    const steps = replaySteps(DAEGU_WEATHER, cond.realWeather, Math.ceil((cond.orderMin + cond.drainMin) / 60) + 1);
+    if (!steps.length) throw new Error(`실제 날씨 자료 없음: ${cond.realWeather.date} ${cond.realWeather.startHour}시`);
+    e.dispatch({ type: 'SET_WEATHER', weather: steps[0].state, rampSec: 0 });
+    for (const st of steps.slice(1)) e.dispatch({ type: 'SCHEDULE_WEATHER', at: warm + st.atSec, weather: st.state, label: st.label });
+  } else if (cond.weather) e.dispatch({ type: 'SET_WEATHER', weather: cond.weather, rampSec: 0 });
 
   const dt = config.time.fixedDtSec;
   const planned = (cond.orderMin + cond.drainMin) * 60;
@@ -148,7 +158,7 @@ export function runOnce(map: MapData, config: SimConfig, cond: ExperimentConditi
     }
   };
   // 바람이 목표값에 닿을 때까지 잠깐 돌린다 (주문은 아직 없음)
-  if (cond.weather) run(5);
+  if (warm) run(warm);
 
   if (cond.load.kind === 'PEAK') e.dispatch({ type: 'SET_PEAK_MODE', ordersPerMin: cond.load.ordersPerMin });
   else e.dispatch({ type: 'SET_PLATFORM_FEED', on: true, peakPerMin: cond.load.peakPerMin, startHour: cond.load.startHour });
@@ -168,7 +178,7 @@ export function runOnce(map: MapData, config: SimConfig, cond: ExperimentConditi
     created,
     delivered: d.delivered,
     completionPct: created ? (d.delivered / created) * 100 : 0,
-    makespanMin: (s.time - (cond.weather ? 5 : 0)) / 60,
+    makespanMin: (s.time - warm) / 60,
     riderPct: assigned ? (d.riderAssigned / assigned) * 100 : 0,
     avgMin: d.avgTotalSec === null ? null : d.avgTotalSec / 60,
     p90Min: d.p90Sec === null ? null : d.p90Sec / 60,

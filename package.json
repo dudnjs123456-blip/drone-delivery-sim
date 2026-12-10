@@ -11,7 +11,10 @@
     "test:watch": "vitest",
     "typecheck": "tsc --noEmit",
     "import-map": "node scripts/import-map.mjs",
-    "experiment": "tsx scripts/experiment.ts"
+    "experiment": "tsx scripts/experiment.ts",
+    "weather:fetch": "tsx scripts/weather/fetch-weather.ts",
+    "weather:verify": "tsx scripts/weather/verify-weather.ts",
+    "weather:build": "tsx scripts/weather/build-weather.ts"
   },
   "dependencies": {
     "@react-three/drei": "^10.7.9",
