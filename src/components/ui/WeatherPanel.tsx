@@ -186,6 +186,7 @@ function Impacts() {
   const extra = w.stats.energyCalm > 0 ? w.stats.energyUsed / w.stats.energyCalm - 1 : w.drainAtCruise - 1;
   const delivered = orders.byStatus.DELIVERED ?? 0;
   const rider = w.stats.riderOrders;
+  const riders = useSimStore((s) => s.riders);
   const pct = (v: number) => `${v >= 0 ? '+' : ''}${Math.round(v * 100)}%`;
   const tone = (v: number, a: number, b: number) => (v >= b ? 'bad' : v >= a ? 'warn' : 'good');
 
@@ -237,11 +238,11 @@ function Impacts() {
         desc={`평균 ${defaultConfig.wind.suspendMeanMs}m/s 또는 돌풍 ${defaultConfig.wind.suspendGustMs}m/s 이상이면 새 출발을 멈춥니다`}
       />
       <Impact
-        tone={rider ? 'warn' : 'good'}
+        tone={riders.queued >= 3 ? 'bad' : rider ? 'warn' : 'good'}
         icon="🛵"
         title="라이더 전환"
         value={`${rider}건`}
-        desc={delivered ? `완료 ${delivered}건 중 드론 ${Math.round(((delivered - Math.min(rider, delivered)) / delivered) * 100)}% · 라이더 ${Math.round((Math.min(rider, delivered) / delivered) * 100)}%` : '운항 중단 중 포장된 주문은 라이더가 가져갑니다'}
+        desc={`${riders.total == null ? '라이더 무제한' : `라이더 ${riders.busy}/${riders.total}명 배송 중`}${riders.queued ? ` · 대기 ${riders.queued}건` : ''} · 배달비 ${Math.round(riders.costWon / 1000).toLocaleString()}천원${delivered ? ` · 완료 중 라이더 ${Math.round((Math.min(rider, delivered) / delivered) * 100)}%` : ''}`}
       />
     </section>
   );

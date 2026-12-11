@@ -141,6 +141,24 @@ export interface SimSnapshot {
   /** 운용 드론 수 */
   fleetSize: number;
   weather: WeatherSnapshot;
+  riders: RiderStats;
+}
+
+/** 라이더 (운항 중단·경로 없음 등으로 넘긴 주문) */
+export interface RiderStats {
+  /** 라이더 수, null = 무제한 */
+  total: number | null;
+  /** 배송 중 */
+  busy: number;
+  /** 라이더를 기다리는 주문 */
+  queued: number;
+  /** 지금까지 넘긴 주문 */
+  orders: number;
+  /** 누적 배달비 (원) */
+  costWon: number;
+  /** 줄에서 기다린 시간 합 (s, 배정된 주문) */
+  waitSecSum: number;
+  maxQueued: number;
 }
 
 export interface SimEngine {

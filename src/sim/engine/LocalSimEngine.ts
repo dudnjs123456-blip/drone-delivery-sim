@@ -15,6 +15,7 @@
  * - UTM 방송(임시 비행금지구역, 스테이션 폐쇄, ADS-B 침입기): 통신이 살아 있는 드론만 즉시 안다.
  * - 기체 센서(미등록 장애물, ADS-B 없는 침입기): 탐지 거리 안에 들어와야 안다. 장애물은 탐지되면 UTM 으로 공유.
  */
+import type { RiderStats } from './SimEngine';
 import type { SimConfig } from '../config';
 import { type MotionLimits, limitsFromConfig, stepAlongPath } from '../flight/kinematics';
 import { type MissionLegs, type MissionProgress, isAirborneStage, newProgress, stepMission } from '../flight/mission';
@@ -371,7 +372,11 @@ export class LocalSimEngine implements SimEngine {
   private forecasts: WeatherForecast[] = [];
   private forecastSeq = 0;
   private wstats: WeatherStats = emptyWeatherStats();
-  private riderJobs: { orderId: string; doneStep: number }[] = [];
+  private riderJobs: { orderId: string; doneStep: number; riderIdx: number; pickupStep: number }[] = [];
+  /** 라이더 수가 정해졌을 때: 위치와 배송 중 여부 */
+  private riderPool: { x: number; y: number; busy: boolean }[] = [];
+  private riderQueue: string[] = [];
+  private riderStats: RiderStats = { total: null, busy: 0, queued: 0, orders: 0, costWon: 0, waitSecSum: 0, maxQueued: 0 };
   private windSig = '';
 
   /** 패드 위치 키 → 사용 중인 드론 */
@@ -460,6 +465,14 @@ export class LocalSimEngine implements SimEngine {
     this.forecasts = [];
     this.wstats = emptyWeatherStats();
     this.riderJobs = [];
+    this.riderQueue = [];
+    {
+      const n = this.config.rider.count;
+      const st = this.map.stores;
+      // 처음에는 가게들 앞에 고르게 대기
+      this.riderPool = n == null ? [] : Array.from({ length: Math.max(0, n) }, (_, i) => ({ x: st[i % st.length].position.x, y: st[i % st.length].position.y, busy: false }));
+      this.riderStats = { total: n, busy: 0, queued: 0, orders: 0, costWon: 0, waitSecSum: 0, maxQueued: 0 };
+    }
     this.windSig = '';
 
     this.hazards = [];
@@ -627,6 +640,7 @@ export class LocalSimEngine implements SimEngine {
       opsSuspended: false,
       fleetSize: 0,
       weather: this.weatherSnapshot(),
+      riders: { ...this.riderStats },
     };
     this.updateZones(true);
   }
@@ -656,6 +670,7 @@ export class LocalSimEngine implements SimEngine {
     s.opsSuspended = this.opsSuspended;
     s.fleetSize = this.runtimes.length;
     s.weather = this.weatherSnapshot();
+    s.riders = { ...this.riderStats, busy: this.riderJobs.length, queued: this.riderQueue.length };
     s.wind = this.wind;
     return s;
   }
@@ -1200,19 +1215,65 @@ export class LocalSimEngine implements SimEngine {
 
   // ── 라이더 (운항 중단 시) ──
 
+  private destCenter(o: Order): [number, number] {
+    const dest = this.map.buildings.find((b) => b.id === o.destBuildingId)!;
+    return dest.footprint.reduce(([sx, sy], [x, y]) => [sx + x / dest.footprint.length, sy + y / dest.footprint.length], [0, 0]);
+  }
+
   private toRider(o: Order, why: string) {
     o.mode = 'RIDER';
     o.status = 'RIDER_ASSIGNED';
     o.droneId = null;
-    o.t.assigned = this.time;
+    o.t.riderQueued = this.time;
     const store = this.map.stores.find((s) => s.id === o.storeId)!;
-    const dest = this.map.buildings.find((b) => b.id === o.destBuildingId)!;
-    const [dx, dy] = dest.footprint.reduce(([sx, sy], [x, y]) => [sx + x / dest.footprint.length, sy + y / dest.footprint.length], [0, 0]);
+    const [dx, dy] = this.destCenter(o);
     const r = this.config.rider;
-    const dur = r.pickupWaitSec + Math.hypot(dx - store.position.x, dy - store.position.y) * 1.3 / r.speedMs + r.handoffSec;
-    this.riderJobs.push({ orderId: o.id, doneStep: this.stepCount + Math.round(dur / this.dt) });
+    const roadM = Math.hypot(dx - store.position.x, dy - store.position.y) * 1.3;
     this.wstats.riderOrders++;
-    this.log('info', `주문 ${o.id} 라이더 배정 (${why}, 약 ${Math.round(dur / 60)}분)`);
+    this.riderStats.orders++;
+    this.riderStats.costWon += r.feeBaseWon + (r.feePerKmWon * roadM) / 1000;
+    if (r.count == null) {
+      // 무제한 모델: 바로 배정, 가게 도착까지 고정 시간
+      o.t.assigned = this.time;
+      const dur = r.pickupWaitSec + roadM / r.speedMs + r.handoffSec;
+      o.t.riderPickup = this.time + r.pickupWaitSec;
+      this.riderJobs.push({ orderId: o.id, doneStep: this.stepCount + Math.round(dur / this.dt), riderIdx: -1, pickupStep: 0 });
+      this.log('info', `주문 ${o.id} 라이더 배정 (${why}, 약 ${Math.round(dur / 60)}분)`);
+      return;
+    }
+    this.riderQueue.push(o.id);
+    this.riderStats.maxQueued = Math.max(this.riderStats.maxQueued, this.riderQueue.length);
+    this.log('info', `주문 ${o.id} 라이더 요청 (${why}, 대기 ${this.riderQueue.length}건)`);
+  }
+
+  /** 줄 선 주문을 비어 있는 라이더에게: 주문 순서대로, 그 가게에 가장 가까운 라이더 */
+  private assignRiders() {
+    const r = this.config.rider;
+    while (this.riderQueue.length) {
+      const o = this.ordersById.get(this.riderQueue[0]);
+      if (!o || o.status !== 'RIDER_ASSIGNED') {
+        this.riderQueue.shift();
+        continue;
+      }
+      const store = this.map.stores.find((s) => s.id === o.storeId)!;
+      let best = -1;
+      let bestD = Infinity;
+      this.riderPool.forEach((p, i) => {
+        if (p.busy) return;
+        const d = Math.hypot(p.x - store.position.x, p.y - store.position.y);
+        if (d < bestD) [best, bestD] = [i, d];
+      });
+      if (best < 0) return;
+      this.riderQueue.shift();
+      const [dx, dy] = this.destCenter(o);
+      const toStore = r.acceptSec + (bestD * 1.3) / r.speedMs;
+      const dur = toStore + (Math.hypot(dx - store.position.x, dy - store.position.y) * 1.3) / r.speedMs + r.handoffSec;
+      this.riderPool[best].busy = true;
+      o.t.assigned = this.time;
+      this.riderStats.waitSecSum += this.time - (o.t.riderQueued ?? this.time);
+      this.riderJobs.push({ orderId: o.id, doneStep: this.stepCount + Math.round(dur / this.dt), riderIdx: best, pickupStep: this.stepCount + Math.round(toStore / this.dt) });
+      this.log('info', `주문 ${o.id} 라이더 ${best + 1} 배정 (약 ${Math.round(dur / 60)}분)`);
+    }
   }
 
   private processRiders(step: number) {
@@ -1222,17 +1283,24 @@ export class LocalSimEngine implements SimEngine {
         while (k.ready.length) this.toRider(this.ordersById.get(k.ready.shift()!)!, '운항 중단');
       }
     }
-    if (!this.riderJobs.length) return;
-    this.riderJobs = this.riderJobs.filter((j) => {
-      if (step < j.doneStep) return true;
-      const o = this.ordersById.get(j.orderId);
-      if (o) {
-        o.status = 'DELIVERED';
-        o.t.delivered = this.time;
-        this.emit({ type: 'ORDER_DELIVERED', orderId: o.id });
-      }
-      return false;
-    });
+    if (this.riderJobs.length) {
+      this.riderJobs = this.riderJobs.filter((j) => {
+        const o = this.ordersById.get(j.orderId);
+        if (j.riderIdx >= 0 && o && o.t.riderPickup === undefined && step >= j.pickupStep) o.t.riderPickup = this.time;
+        if (step < j.doneStep) return true;
+        if (o) {
+          o.status = 'DELIVERED';
+          o.t.delivered = this.time;
+          this.emit({ type: 'ORDER_DELIVERED', orderId: o.id });
+          if (j.riderIdx >= 0) {
+            const [x, y] = this.destCenter(o);
+            this.riderPool[j.riderIdx] = { x, y, busy: false };
+          }
+        } else if (j.riderIdx >= 0) this.riderPool[j.riderIdx].busy = false;
+        return false;
+      });
+    }
+    if (this.riderQueue.length) this.assignRiders();
   }
 
   private arriveHome(rt: DroneRuntime) {

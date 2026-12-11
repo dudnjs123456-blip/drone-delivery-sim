@@ -65,6 +65,10 @@ export interface RunMetrics {
   /** 첫 주문부터 마지막 주문이 끝날 때까지 (상한에 걸리면 그때까지) */
   makespanMin: number;
   riderPct: number;
+  /** 라이더 주문이 라이더를 기다린 평균 (분), 라이더 주문 없으면 null */
+  riderWaitMin: number | null;
+  /** 라이더 배달비 합 (천 원) */
+  riderCostK: number;
   avgMin: number | null;
   p90Min: number | null;
   kitchenMin: number | null;
@@ -109,6 +113,8 @@ export const METRICS: MetricDef[] = [
   { key: 'stationWaitMin', label: '스테이션 대기', unit: '분', better: 'low', digits: 1 },
   { key: 'lastMileMin', label: '문 앞까지', unit: '분', better: 'low', digits: 1 },
   { key: 'riderPct', label: '라이더로 넘긴 비율', unit: '%', better: 'low', digits: 1 },
+  { key: 'riderWaitMin', label: '라이더 기다림', unit: '분', better: 'low', digits: 1 },
+  { key: 'riderCostK', label: '라이더 배달비', unit: '천원', better: 'low', digits: 0 },
   { key: 'slaPct', label: '약속 시간 준수율', unit: '%', better: 'high', digits: 1 },
   { key: 'crashes', label: '추락', unit: '회', better: 'low', digits: 1 },
   { key: 'violations', label: '이격 위반', unit: '회', better: 'low', digits: 1 },
@@ -180,6 +186,8 @@ export function runOnce(map: MapData, config: SimConfig, cond: ExperimentConditi
     completionPct: created ? (d.delivered / created) * 100 : 0,
     makespanMin: (s.time - warm) / 60,
     riderPct: assigned ? (d.riderAssigned / assigned) * 100 : 0,
+    riderWaitMin: s.riders.orders - s.riders.queued > 0 ? s.riders.waitSecSum / (s.riders.orders - s.riders.queued) / 60 : null,
+    riderCostK: s.riders.costWon / 1000,
     avgMin: d.avgTotalSec === null ? null : d.avgTotalSec / 60,
     p90Min: d.p90Sec === null ? null : d.p90Sec / 60,
     kitchenMin: groupMin(d.segAvg, '조리 대기·조리·포장'),

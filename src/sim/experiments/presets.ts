@@ -193,6 +193,29 @@ export const EXPERIMENTS: ExperimentSpec[] = [
       ).map(([gust, name]) => realCond(`b${k + 1}-${gust}`, `${at(r)} ${name}`, { ...r, gust })),
     ),
   },
+  ...[0, 6].map(
+    (ms): ExperimentSpec => ({
+      id: `rider-count-${ms}`,
+      title: `라이더 수 (${ms ? `바람 ${ms}m/s` : '무풍'})`,
+      question: '드론이 못 맡은 주문을 받을 라이더가 몇 명 있어야 하나 — 무제한 가정(M13 까지)과 실제 인원 제한의 차이',
+      conditions: (
+        [
+          ['inf', '무제한 (이전 가정)', null],
+          ['r2', '라이더 2명', 2],
+          ['r4', '라이더 4명 (기본)', 4],
+          ['r8', '라이더 8명', 8],
+        ] as const
+      ).map(([id, label, count]) => ({
+        id,
+        label,
+        config: { rider: { count } },
+        load: { kind: 'PEAK', ordersPerMin: 5 } as const,
+        orderMin: 15,
+        drainMin: 90,
+        ...(ms ? { weather: { windMeanMs: ms, gustiness: 0.3, windFromDeg: 270 } } : {}),
+      })),
+    }),
+  ),
 ];
 
 export const experimentById = (id: string) => EXPERIMENTS.find((x) => x.id === id);

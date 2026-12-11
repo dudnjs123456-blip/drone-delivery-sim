@@ -122,6 +122,16 @@ export interface SimConfig {
     fallbackAfterSec: number;
     /** 목적지까지 경로가 이 시간 넘게 계속 없으면 (예: 오래 가는 비행금지구역) 라이더로 넘긴다 (s) */
     noRouteAfterSec: number;
+    /**
+     * 이 구역에서 바로 쓸 수 있는 라이더 수. null = 무제한 (M13 까지의 모델: 배정 즉시 출발, pickupWaitSec 고정).
+     * 수가 정해지면 라이더마다 위치가 있고, 비어 있는 가장 가까운 라이더가 가게 → 집을 돈다. 없으면 줄을 선다.
+     */
+    count: number | null;
+    /** 라이더가 배정을 받고 출발하기까지 (s) — count 가 있을 때 */
+    acceptSec: number;
+    /** 건당 배달비 (원): 기본 + km 당 (가게 → 집 직선 × 1.3) */
+    feeBaseWon: number;
+    feePerKmWon: number;
   };
   /** 스테이션 → 문 앞 (라스트 마일): 단지 배송원 */
   lastMile: {
@@ -353,6 +363,10 @@ export const defaultConfig: SimConfig = {
     handoffSec: 60,
     fallbackAfterSec: 120,
     noRouteAfterSec: 300,
+    count: 4,
+    acceptSec: 60,
+    feeBaseWon: 3500,
+    feePerKmWon: 500,
   },
   traffic: {
     minSeparationM: 15,

@@ -6,7 +6,7 @@
 import { create } from 'zustand';
 import { defaultConfig } from '@/sim/config';
 import { LocalSimEngine } from '@/sim/engine/LocalSimEngine';
-import type { FleetStats, PhaseChange, SimEngine, SimEvent, TrafficStats } from '@/sim/engine/SimEngine';
+import type { FleetStats, PhaseChange, RiderStats, SimEngine, SimEvent, TrafficStats } from '@/sim/engine/SimEngine';
 import { SimRunner } from '@/sim/engine/SimRunner';
 import { buildTripLegs, flattenLegs } from '@/sim/flight/route';
 import { defaultMap } from '@/sim/map/defaultMap';
@@ -205,6 +205,8 @@ interface SimUiState {
   scenario: ScenarioRun | null;
   toasts: Toast[];
   weather: WeatherSnapshot;
+  /** 라이더 인원·대기·배달비 */
+  riders: RiderStats;
   message: { text: string; ok: boolean } | null;
   selection: { dockId: string; stationId: string };
   preview: RoutePreview | null;
@@ -435,6 +437,7 @@ export const useSimStore = create<SimUiState>((set, get) => ({
   firstMileScale: engine.getSnapshot().firstMileScale,
   fleetMode: engine.getSnapshot().fleetMode,
   fleet: { ...engine.getSnapshot().fleet },
+  riders: { ...engine.getSnapshot().riders },
   balcony: { ...engine.getSnapshot().balcony },
   balconies: [],
   incidents: [],
@@ -645,6 +648,7 @@ export const useSimStore = create<SimUiState>((set, get) => ({
       fleet: s.fleet.loansStarted === snap.fleet.loansStarted && s.fleet.loansDone === snap.fleet.loansDone && s.fleet.returnsDone === snap.fleet.returnsDone && s.fleet.sharedOrders === snap.fleet.sharedOrders ? s.fleet : { ...snap.fleet },
       toasts: nextToasts(s.toasts, s.hazardLog, snap.hazardLog),
       weather: { ...snap.weather, forecasts: [...snap.weather.forecasts] },
+      riders: { ...snap.riders },
     }));
   },
 }));

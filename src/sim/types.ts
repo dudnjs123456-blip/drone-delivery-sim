@@ -312,6 +312,10 @@ export interface Order {
     takeoff?: number;
     landed?: number;
     courierPickup?: number;
+    /** 라이더 줄에 선 시각 (라이더 주문) */
+    riderQueued?: number;
+    /** 라이더가 가게에서 받은 시각 */
+    riderPickup?: number;
     delivered?: number;
   };
 }
