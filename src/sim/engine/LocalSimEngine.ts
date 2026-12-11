@@ -237,6 +237,8 @@ interface Candidate {
   dockPad: Vec3;
   /** 경로 위 최대 예상 돌풍 (m/s), 바람 서명별 캐시 */
   maxGust?: { sig: string; ms: number };
+  /** 순항 구간에서 드론보다 높은 건물까지 최소 수평 거리 (m), 바람과 무관해 한 번만 잰다 */
+  sideClearM?: number;
 }
 
 type ScheduleResult = { ok: true } | { ok: false; reason: 'battery' | 'traffic' | 'route' | 'weather'; detail: string };
@@ -2303,8 +2305,16 @@ export class LocalSimEngine implements SimEngine {
       return;
     }
     const remaining: string[] = [];
+    // 바람 속 동시 임무 제한: 공중·패드 주변 혼잡을 줄인다
+    const tr = this.config.traffic;
+    const cap = tr.windFlightCap !== null && this.weather!.windMeanMs >= tr.windFlightCapFromMs ? tr.windFlightCap : Infinity;
+    let flying = cap === Infinity ? 0 : this.runtimes.filter((r) => r.mission).length;
     for (const orderId of this.queue) {
       const o = this.ordersById.get(orderId)!;
+      if (flying >= cap) {
+        remaining.push(orderId);
+        continue;
+      }
       if ((this.retryAt.get(orderId) ?? 0) > this.stepCount) {
         remaining.push(orderId);
         continue;
@@ -2342,6 +2352,7 @@ export class LocalSimEngine implements SimEngine {
             this.fleetStats.sharedOrders++;
           }
           assigned = true;
+          flying++;
           break;
         }
         if (res.reason === 'battery') {
@@ -3260,6 +3271,7 @@ export class LocalSimEngine implements SimEngine {
     let sawRoute = false;
     let batteryShort = false;
     let tooWindy = false;
+    const sidePerMs = t.windSideClearancePerMs;
     for (const delay of delaySlots) {
       const departSlot = baseSlot + delay;
       const departStep = departSlot * this.stepsPerSlot;
@@ -3273,7 +3285,11 @@ export class LocalSimEngine implements SimEngine {
               tooWindy = true;
               continue;
             }
-            const need = c.pred.airborneSteps * this.dt * rate * this.config.drone.batterySafetyFactor + this.config.drone.batteryReserve;
+            if (sidePerMs !== null && this.weather!.windMeanMs > 0.5 && this.candidateSideClear(c) < sidePerMs * this.candidateMaxGust(c)) {
+              tooWindy = true;
+              continue;
+            }
+            const need = c.pred.airborneSteps * this.dt * rate * this.config.drone.batterySafetyFactor + this.config.drone.batteryReserve + this.config.drone.windReservePerMs * cruiseWind;
             if (rt.drone.battery < need) {
               batteryShort = true;
               continue;
@@ -3301,8 +3317,8 @@ export class LocalSimEngine implements SimEngine {
       }
     }
     if (!sawRoute) return { ok: false, reason: 'route', detail: `${station.name ?? station.id} 까지 경로가 없습니다` };
-    if (tooWindy && !batteryShort && delaySlots.length > 0 && this.allTooWindy(alts, dPads.length, pads.length, candidate, envelope!))
-      return { ok: false, reason: 'weather', detail: `${station.name ?? station.id} 까지 모든 경로가 기체 한계(돌풍 ${envelope!.toFixed(1)}m/s)를 넘습니다` };
+    if (tooWindy && !batteryShort && delaySlots.length > 0 && this.allTooWindy(alts, dPads.length, pads.length, candidate, envelope, sidePerMs))
+      return { ok: false, reason: 'weather', detail: `${station.name ?? station.id} 까지 모든 경로가 바람 기준(기체 한계${envelope !== null ? ` 돌풍 ${envelope.toFixed(1)}m/s` : ''}${sidePerMs !== null ? '·옆 건물 여유' : ''})을 넘습니다` };
     if (batteryShort) return { ok: false, reason: 'battery', detail: `${rt.drone.id} 배터리 부족` };
     return { ok: false, reason: 'traffic', detail: '혼잡: 예약 가능한 출발 시각이 없습니다' };
   }
@@ -3335,17 +3351,46 @@ export class LocalSimEngine implements SimEngine {
     return ms;
   }
 
+  private candidateSideClear(c: Candidate): number {
+    if (c.sideClearM !== undefined) return c.sideClearM;
+    let min = Infinity;
+    for (const path of [c.outPath, c.backPath]) {
+      for (let i = 0; i + 1 < path.length; i++) {
+        const a = path[i];
+        const b = path[i + 1];
+        // 순항 구간만 (수직 이착륙은 느리고 패드 위라 제외)
+        if (Math.abs(b.z - a.z) > 2 || Math.min(a.z, b.z) < this.config.pathfinding.minAltitudeM - 1) continue;
+        const len = Math.hypot(b.x - a.x, b.y - a.y);
+        const n = Math.max(1, Math.ceil(len / 5));
+        for (let k = 0; k <= n; k++) {
+          const x = a.x + ((b.x - a.x) * k) / n;
+          const y = a.y + ((b.y - a.y) * k) / n;
+          const z = a.z + ((b.z - a.z) * k) / n;
+          for (const bd of this.map.buildings) {
+            if (bd.heightM < z - 1) continue;
+            min = Math.min(min, distanceToPolygon(x, y, bd.footprint));
+          }
+        }
+      }
+    }
+    c.sideClearM = min;
+    return min;
+  }
+
   /** 출발 시각과 관계없이 모든 후보가 바람 때문에 막혔나 (혼잡과 구분) */
   private allTooWindy(
     alts: readonly (readonly [number, number])[],
     nDock: number,
     nPads: number,
     candidate: (alt: readonly [number, number], dp: number, p: number) => Candidate | null,
-    limit: number,
+    limit: number | null,
+    sidePerMs: number | null,
   ): boolean {
     for (const alt of alts) for (let dp = 0; dp < nDock; dp++) for (let p = 0; p < nPads; p++) {
       const c = candidate(alt, dp, p);
-      if (c && this.candidateMaxGust(c) <= limit) return false;
+      if (!c) continue;
+      const g = this.candidateMaxGust(c);
+      if ((limit === null || g <= limit) && (sidePerMs === null || this.candidateSideClear(c) >= sidePerMs * g)) return false;
     }
     return true;
   }

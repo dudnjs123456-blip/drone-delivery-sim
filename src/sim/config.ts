@@ -59,6 +59,8 @@ export interface SimConfig {
     batterySafetyFactor: number;
     /** 임무 후에도 남아 있어야 하는 최소 배터리 비율 */
     batteryReserve: number;
+    /** 바람 속 추가 예비 (순항 고도 평균 풍속 1m/s 당 배터리 비율). 대기·양보로 더 오래 떠 있는 몫 */
+    windReservePerMs: number;
     /** 다른 패드에 비상착륙한 드론을 직원이 회수해 그 패드를 비우기까지 (s) */
     recoverSec: number;
   };
@@ -202,6 +204,14 @@ export interface SimConfig {
      * 패드를 잡지 않고 땅에서 기다린다 (공중 대기는 배터리를 태운다). 한 임무에서 최대 이 시간 (s), 0 = 끔
      */
     groundHoldMaxSec: number;
+    /** 지상 평균 풍속이 windFlightCapFromMs 이상이면 동시에 임무 중인 드론을 이 수로 제한 (null = 제한 없음) */
+    windFlightCap: number | null;
+    /**
+     * 바람에 밀릴 몫만큼 옆 건물과 떨어진 경로만 쓴다: 순항 구간에서 드론보다 높은 건물까지 수평 거리가
+     * (경로 최대 예상 돌풍 × 이 값) m 이상이어야 한다 (null = 끔, 경로 탐색의 기본 여유만)
+     */
+    windSideClearancePerMs: number | null;
+    windFlightCapFromMs: number;
     /** 바람이 불 때 비행 중 드론의 남은 예약을 다시 계산하는 주기 (s) */
     windRereserveSec: number;
     /** 출발 지연 후보 간격과 최대값 (s) */
@@ -306,6 +316,7 @@ export const defaultConfig: SimConfig = {
     batterySwapSec: 60,
     batterySafetyFactor: 1.25,
     batteryReserve: 0.15,
+    windReservePerMs: 0,
     recoverSec: 180,
   },
   altitude: {
@@ -390,6 +401,9 @@ export const defaultConfig: SimConfig = {
       [50, 80],
     ],
     groundHoldMaxSec: 0,
+    windFlightCap: 8,
+    windSideClearancePerMs: null,
+    windFlightCapFromMs: 4,
     windRereserveSec: 10,
     delayStepSec: 5,
     maxDepartureDelaySec: 180,

@@ -183,7 +183,7 @@ describe('엔진: 날씨 영향', () => {
     for (let i = 0; i < 900 / DT; i++) e.step(DT);
     const s = e.getSnapshot();
     // 드론이 스테이션·발코니까지 실어 나른 주문
-    expect(s.orders.filter((o) => o.t.landed !== undefined).length).toBeGreaterThan(15); // 바람 속 예약 여유(M11)로 출발이 조금 늦어 이전(>20)보다 적다
+    expect(s.orders.filter((o) => o.t.landed !== undefined).length).toBeGreaterThan(10); // 바람 속 예약 여유(M11)·동시 임무 8대(M15)로 출발이 늦어 이전(>20)보다 적다
     expect(s.safety.crashes).toBe(0);
     expect(s.traffic.violationEvents).toBe(0);
     expect(minD).toBe(Infinity);

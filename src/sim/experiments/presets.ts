@@ -216,6 +216,32 @@ export const EXPERIMENTS: ExperimentSpec[] = [
       })),
     }),
   ),
+  ...[4, 6].map(
+    (ms): ExperimentSpec => ({
+      id: `wind-safety-${ms}`,
+      title: `바람 ${ms}m/s 남은 사고 줄이기`,
+      question: '착륙 대기 중 배터리 방전(비상착륙)과 빌딩풍에 밀린 충돌을: 바람 예비 배터리, 동시 임무 제한, 옆 건물 여유로 줄일 수 있나',
+      conditions: (
+        [
+          ['base', '현재 기본값', {}],
+          ['res1', '바람 예비 1%/m/s', { drone: { windReservePerMs: 0.01 } }],
+          ['res2', '바람 예비 2%/m/s', { drone: { windReservePerMs: 0.02 } }],
+          ['cap8', '동시 임무 8대', { traffic: { windFlightCap: 8 } }],
+          ['cap5', '동시 임무 5대', { traffic: { windFlightCap: 5 } }],
+          ['side', '옆 건물 여유 1m/(m/s)', { traffic: { windSideClearancePerMs: 1 } }],
+          ['combo', '예비 1% + 옆 여유 + 8대', { drone: { windReservePerMs: 0.01 }, traffic: { windSideClearancePerMs: 1, windFlightCap: 8 } }],
+        ] as const
+      ).map(([id, label, config]) => ({
+        id,
+        label,
+        config,
+        load: { kind: 'PEAK', ordersPerMin: 5 } as const,
+        orderMin: 15,
+        drainMin: 90,
+        weather: { windMeanMs: ms, gustiness: 0.3, windFromDeg: 270 },
+      })),
+    }),
+  ),
 ];
 
 export const experimentById = (id: string) => EXPERIMENTS.find((x) => x.id === id);
