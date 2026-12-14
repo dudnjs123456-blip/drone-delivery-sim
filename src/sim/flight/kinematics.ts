@@ -31,6 +31,13 @@ export interface MotionLimits {
   brakeAccel: number;
   minCornerSpeedRatio: number;
   acceptRadius: number;
+  /** 경로 복원 가속도 (null = maxAccel 만 쓴다) */
+  trackAccel?: number | null;
+  /** 복원을 시작하는 이탈 거리 (m) */
+  trackFromM?: number;
+  trackShrinkLookahead?: boolean;
+  /** 바람 속 꺾는 지점 감속용 가속도 여유 (m/s 바람당 m/s²) */
+  windCornerAccelPerMs?: number;
 }
 
 export function limitsFromConfig(cfg: SimConfig): MotionLimits {
@@ -44,6 +51,10 @@ export function limitsFromConfig(cfg: SimConfig): MotionLimits {
     brakeAccel: d.maxAccelMs2 * d.brakeAccelRatio,
     minCornerSpeedRatio: d.minCornerSpeedRatio,
     acceptRadius: d.waypointAcceptM,
+    trackAccel: d.trackAccelMs2,
+    trackFromM: d.trackFromM,
+    trackShrinkLookahead: d.trackShrinkLookahead,
+    windCornerAccelPerMs: d.windCornerAccelPerMs,
   };
 }
 
@@ -93,6 +104,8 @@ const LANDING_DIP_M = 1;
  */
 const LOOKAHEAD_MIN_M = 20;
 const LOOKAHEAD_SEC = 3;
+/** 이탈 시 줄인 앞보기 거리의 하한 (m) */
+const TRACK_LOOKAHEAD_MIN_M = 8;
 /** 이미 지나친 웨이포인트를 통과로 보는 거리 (통과 반경의 배수) */
 const PASS_RADIUS_MULT = 5;
 
@@ -104,6 +117,16 @@ function passedEnd(p: Vec3, a: Vec3, b: Vec3): boolean {
   const l2 = dx * dx + dy * dy + dz * dz;
   if (l2 < 1e-6) return false;
   return ((p.x - a.x) * dx + (p.y - a.y) * dy + (p.z - a.z) * dz) / l2 >= 1;
+}
+
+/** p 와 a→b 구간 사이의 수평 거리 */
+function horizOffset(p: Vec3, a: Vec3, b: Vec3): number {
+  const dx = b.x - a.x;
+  const dy = b.y - a.y;
+  const l2 = dx * dx + dy * dy;
+  if (l2 < 1) return 0;
+  const t = Math.max(0, Math.min(1, ((p.x - a.x) * dx + (p.y - a.y) * dy) / l2));
+  return Math.hypot(p.x - (a.x + dx * t), p.y - (a.y + dy * t));
 }
 
 /** a→b 구간 위, p 의 투영점에서 L 만큼 앞의 점 (b 를 넘지 않는다) */
@@ -154,7 +177,14 @@ export function stepAlongPath(
 
   // 경로 선을 따라간다: 지금 위치를 구간에 투영한 점에서 조금 앞(앞보기 거리)을 향해 날아, 선에서 벗어나면 다시 선으로 돌아온다.
   // (웨이포인트만 곧장 겨누면 꺾은 뒤 관성으로 크게 호를 그리며 선에서 멀어진다)
-  const aim = lookaheadPoint(p, waypoints[i - 1], target, Math.max(LOOKAHEAD_MIN_M, speedNow * LOOKAHEAD_SEC));
+  const err = horizOffset(p, waypoints[i - 1], target);
+  const from = lim.trackFromM ?? 3;
+  let look = Math.max(LOOKAHEAD_MIN_M, speedNow * LOOKAHEAD_SEC);
+  // 벗어난 만큼 앞보기를 줄인다: 선으로 돌아오는 각도가 커진다
+  if (lim.trackShrinkLookahead && err > from) look = Math.max(TRACK_LOOKAHEAD_MIN_M, (look * from) / err);
+  // 벗어나면 복원 가속도까지 쓴다 (이탈 from → 2·from 사이에서 선형으로 늘린다)
+  const accel = lim.trackAccel && lim.trackAccel > lim.maxAccel ? lim.maxAccel + (lim.trackAccel - lim.maxAccel) * Math.min(1, Math.max(0, (err - from) / from)) : lim.maxAccel;
+  const aim = lookaheadPoint(p, waypoints[i - 1], target, look);
   const ax = aim.x - p.x;
   const ay = aim.y - p.y;
   const az = aim.z - p.z;
@@ -177,7 +207,10 @@ export function stepAlongPath(
     const cos = inDir.x * outDir.x + inDir.y * outDir.y + inDir.z * outDir.z;
     // 꺾는 각 θ 를 가속도 a 로 돌면 바깥으로 약 v²·sin²(θ/2)/a 밀린다. 이것이 통과 반경 안에 들도록 속도를 줄인다
     const half = Math.sqrt(Math.max(0, (1 - cos) / 2));
-    const turnLimit = half > 1e-6 ? Math.sqrt(lim.acceptRadius * lim.maxAccel) / half : Infinity;
+    // 바람 속에서는 돌풍을 받아낼 가속도를 남겨 두고 돈다
+    const wMs = windy ? Math.hypot(wind!.x, wind!.y) : 0;
+    const turnAccel = Math.max(lim.maxAccel * 0.25, lim.maxAccel - (lim.windCornerAccelPerMs ?? 0) * wMs);
+    const turnLimit = half > 1e-6 ? Math.sqrt(lim.acceptRadius * turnAccel) / half : Infinity;
     const base = Math.min(segLimit, maxSpeedAlong(outDir, lim));
     const cornerSpeed = Math.min(base * Math.max(lim.minCornerSpeedRatio, (1 + cos) / 2), Math.max(base * lim.minCornerSpeedRatio, turnLimit));
     vCorner = Math.sqrt(cornerSpeed * cornerSpeed + 2 * lim.brakeAccel * Math.max(0, d - lim.acceptRadius));
@@ -186,7 +219,7 @@ export function stepAlongPath(
   const speed = Math.min(segLimit, vStop, vCorner);
 
   if (windy) {
-    stepWithWind(state, dir.x * speed, dir.y * speed, dir.z * speed, wind!, lim, dt);
+    stepWithWind(state, dir.x * speed, dir.y * speed, dir.z * speed, wind!, lim, accel, dt);
     // 착지: 마지막 지점으로 내려갈 때는 그 높이(패드·옥상) 아래로 내려가지 않는다
     // (돌풍에 옆으로 밀려 패드 높이 아래로 살짝 내려간 경우도 막는다. 상승 시작처럼 한참 아래인 경우는 아니다)
     // 착륙 구간(앞 지점이 더 높다)이면 착륙 지점 근처에서 그 높이 아래로 가지 않는다 — 옥상 밖으로 밀렸다 돌아와도 옥상 속으로 들어가지 않게.
@@ -206,7 +239,7 @@ export function stepAlongPath(
   let dvy = dir.y * speed - v.y;
   let dvz = dir.z * speed - v.z;
   const dv = Math.hypot(dvx, dvy, dvz);
-  const maxDv = lim.maxAccel * dt;
+  const maxDv = accel * dt;
   if (dv > maxDv) {
     const k = maxDv / dv;
     dvx *= k;
@@ -225,7 +258,7 @@ export function stepAlongPath(
 }
 
 /** 바람 속 한 스텝: 대기 속도를 제한·가속도 제한하고, 지면 속도 = 대기 속도 + 바람 */
-function stepWithWind(state: KinematicState, gx: number, gy: number, gz: number, wind: Vec3, lim: MotionLimits, dt: number) {
+function stepWithWind(state: KinematicState, gx: number, gy: number, gz: number, wind: Vec3, lim: MotionLimits, accel: number, dt: number) {
   const p = state.position;
   const v = state.velocity;
   const air = state.air ?? { x: v.x - wind.x, y: v.y - wind.y, z: v.z - wind.z };
@@ -273,7 +306,7 @@ function stepWithWind(state: KinematicState, gx: number, gy: number, gz: number,
   let dy = ay - air.y;
   let dz = az - air.z;
   const dv = Math.hypot(dx, dy, dz);
-  const maxDv = lim.maxAccel * dt;
+  const maxDv = accel * dt;
   if (dv > maxDv) {
     const k = maxDv / dv;
     dx *= k;

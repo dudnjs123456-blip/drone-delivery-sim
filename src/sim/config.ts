@@ -51,6 +51,17 @@ export interface SimConfig {
     brakeAccelRatio: number;
     /** 급회전 웨이포인트에서 허용하는 최저 속도 비율 */
     minCornerSpeedRatio: number;
+    /**
+     * 경로 복원 가속도 (m/s²). 경로에서 trackFromM 이상 벗어나면 평소 가속도(maxAccelMs2)보다 크게 써서 선으로 돌아온다
+     * (평소 2 m/s² 는 화물·편의를 위한 계획 값이고, 기체가 기울여 낼 수 있는 한계는 더 크다). null 이면 쓰지 않는다
+     */
+    trackAccelMs2: number | null;
+    /** 경로 복원을 시작하는 이탈 거리 (m). 2배에서 복원 가속도를 다 쓴다 */
+    trackFromM: number;
+    /** 이탈한 만큼 앞보기 거리를 줄여 선으로 더 가파르게 돌아온다 */
+    trackShrinkLookahead: boolean;
+    /** 바람 속 꺾는 지점 감속: 돌풍에 쓸 가속도 여유 (m/s 바람당 m/s²). 0 이면 끔 */
+    windCornerAccelPerMs: number;
     /** 도크 복귀 후 배터리가 이 비율 미만이면 교체한다 */
     swapBelowBattery: number;
     /** 배터리 교체 시간 (s) */
@@ -312,6 +323,10 @@ export const defaultConfig: SimConfig = {
     waypointAcceptM: 3,
     brakeAccelRatio: 0.8,
     minCornerSpeedRatio: 0.2,
+    trackAccelMs2: 4,
+    trackFromM: 3,
+    trackShrinkLookahead: true,
+    windCornerAccelPerMs: 0,
     swapBelowBattery: 0.5,
     batterySwapSec: 60,
     batterySafetyFactor: 1.25,

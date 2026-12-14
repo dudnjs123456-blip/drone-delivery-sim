@@ -83,7 +83,8 @@ describe('kinematics', () => {
     expect(r.done).toBe(true);
     expect(r.s.position).toEqual({ x: 200, y: 200, z: 60 });
     expect(r.maxH).toBeLessThanOrEqual(kmhToMs(40) + EPS);
-    expect(r.maxAcc).toBeLessThanOrEqual(2 + EPS);
+    // 꺾은 직후 새 구간에서 3m 넘게 벗어나면 복원 가속도(4)까지 쓴다
+    expect(r.maxAcc).toBeLessThanOrEqual(defaultConfig.drone.trackAccelMs2! + EPS);
   });
 
   it('하강 중 고도 변화가 있는 경로에서도 하강률 제한을 지킨다', () => {

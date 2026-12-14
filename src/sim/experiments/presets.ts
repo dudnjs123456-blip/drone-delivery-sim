@@ -242,6 +242,29 @@ export const EXPERIMENTS: ExperimentSpec[] = [
       })),
     }),
   ),
+  ...[4, 6].map(
+    (ms): ExperimentSpec => ({
+      id: `wake-tracking-${ms}`,
+      title: `바람 ${ms}m/s 경로 복원 제어`,
+      question: '돌풍·빌딩풍에 밀린 드론이 경로로 돌아오는 제어(복원 가속도, 앞보기 축소)가 건물 충돌을 줄이나',
+      conditions: (
+        [
+          ['base', '현재 기본값 (복원 4 + 앞보기 축소)', {}],
+          ['old', '예전 제어 (평소 가속도만)', { drone: { trackAccelMs2: null, trackShrinkLookahead: false } }],
+          ['acc6', '복원 가속도 6만', { drone: { trackAccelMs2: 6, trackShrinkLookahead: false } }],
+          ['shrink', '앞보기 축소만', { drone: { trackAccelMs2: null } }],
+        ] as const
+      ).map(([id, label, config]) => ({
+        id,
+        label,
+        config,
+        load: { kind: 'PEAK', ordersPerMin: 5 } as const,
+        orderMin: 15,
+        drainMin: 90,
+        weather: { windMeanMs: ms, gustiness: 0.3, windFromDeg: 270 },
+      })),
+    }),
+  ),
 ];
 
 export const experimentById = (id: string) => EXPERIMENTS.find((x) => x.id === id);
