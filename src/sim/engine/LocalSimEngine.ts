@@ -2637,6 +2637,9 @@ export class LocalSimEngine implements SimEngine {
       dx = me.position.x - pri.position.x;
       dy = me.position.y - pri.position.y;
       l = Math.hypot(dx, dy) || 1;
+      // 이미 gap 이상 떨어져 있으면 움직이지 않는다 — 상대 기준 gap 위치로 보내면 멀리 있던 드론을 상대 쪽으로 끌어당긴다
+      // (예: 패드에서 수직 상승 중인 드론에게 길을 줄 때 70m 밖 드론이 패드 옆 24m 지점으로 날아가 부딪힘, 시드 11)
+      if (Math.hypot(dx, dy) >= gap) return null;
       // 진행 방향을 모르면 상대에게서 곧장 멀어진다
       const np = { x: pri.position.x + (dx / l) * gap, y: pri.position.y + (dy / l) * gap, z: me.position.z };
       return this.clearOfBuildings(np) ? np : null;

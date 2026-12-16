@@ -53,4 +53,17 @@ describe('패드 접근 보호 (M17)', () => {
     // 이미 충분히 옆이면 움직이지 않는다
     expect(e.stepAsideFrom(fake('M', 15, 25, 140).drone, pri, 19)).toBeNull();
   });
+
+  it('비켜 서기: 상대가 수직 상승 중(진행 방향 없음)이면 멀어지기만 하고, 이미 멀면 상대 쪽으로 끌려가지 않는다', () => {
+    const e = engine();
+    // 패드 위에서 곧장 올라가는 드론: 다음 지점이 바로 위
+    const pri = fake('P', 70, 90, 20, [{ x: 70, y: 90, z: 0 }, { x: 70, y: 90, z: 50 }]).drone;
+    // 70m 밖: 그대로 둔다 (예전에는 패드 옆 24m 지점으로 보내 충돌)
+    expect(e.stepAsideFrom(fake('M', 0, 75, 50).drone, pri, 24)).toBeNull();
+    // 가까우면 상대에게서 gap 만큼 멀어진다
+    const p = e.stepAsideFrom(fake('M', 60, 90, 50).drone, pri, 24)!;
+    expect(p).not.toBeNull();
+    expect(Math.hypot(p.x - 70, p.y - 90)).toBeCloseTo(24, 5);
+    expect(p.x).toBeLessThan(60);
+  });
 });
