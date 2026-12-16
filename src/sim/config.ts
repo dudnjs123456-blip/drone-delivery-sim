@@ -208,6 +208,12 @@ export interface SimConfig {
     tacticalHoldSec: number;
     /** 근접 예측 시간 (s): 이 시간 안에 가까워질 쌍을 미리 피한다 */
     tacticalLookaheadSec: number;
+    /**
+     * 바람 속 패드 접근 보호: ① 하강을 시작하기 전 패드 위 기둥(이격 반경)에 더 낮은 드론이 있으면 기다린다
+     * ② 배터리가 바닥인 두 드론이 다가오면 배터리가 더 많은 쪽이 양보한다 (예전에는 둘 다 그대로 날았다)
+     * ③ 교착 풀기: 이번 비행에서 20초 넘게 기다린 드론에게 길을 주고, 멈춰 있던 상대는 그 경로 옆으로 비켜 선다
+     */
+    padApproachGuard: boolean;
     /** 바람이 있을 때만 추가로 쓰는 낮은 고도 쌍 (순항 고도 바람이 기체 한계를 넘으면 낮게 난다) */
     windyAltitudePairsM: readonly (readonly [number, number])[];
     /**
@@ -410,6 +416,7 @@ export const defaultConfig: SimConfig = {
     tacticalExtraM: 2,
     tacticalHoldSec: 3,
     tacticalLookaheadSec: 8,
+    padApproachGuard: true,
     windyAltitudePairsM: [
       [30, 60],
       [40, 70],

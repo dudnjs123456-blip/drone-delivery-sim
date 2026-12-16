@@ -265,6 +265,27 @@ export const EXPERIMENTS: ExperimentSpec[] = [
       })),
     }),
   ),
+  ...[4, 6].map(
+    (ms): ExperimentSpec => ({
+      id: `pad-guard-${ms}`,
+      title: `바람 ${ms}m/s 패드 접근 보호`,
+      question: '하강 기둥 확인과 배터리 바닥 쌍의 양보 규칙이 패드 주변 공중 충돌·이격 위반을 줄이나',
+      conditions: (
+        [
+          ['base', '현재 기본값 (보호 켬)', {}],
+          ['off', '보호 끔 (예전)', { traffic: { padApproachGuard: false } }],
+        ] as const
+      ).map(([id, label, config]) => ({
+        id,
+        label,
+        config,
+        load: { kind: 'PEAK', ordersPerMin: 5 } as const,
+        orderMin: 15,
+        drainMin: 90,
+        weather: { windMeanMs: ms, gustiness: 0.3, windFromDeg: 270 },
+      })),
+    }),
+  ),
 ];
 
 export const experimentById = (id: string) => EXPERIMENTS.find((x) => x.id === id);

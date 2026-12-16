@@ -106,6 +106,8 @@ const BRAKE_FACTOR = 0.3;
 const LOW_BATTERY_PRIORITY = 0.3;
 /** 비행 중 이 배터리 아래면 가장 가까운 곳에 비상착륙한다 */
 const LOW_BATTERY_LAND = 0.09;
+/** 이번 비행에서 이만큼(s) 넘게 기다린 드론에게 근접 회피에서 길을 준다 (교착 풀기, padApproachGuard) */
+const DEADLOCK_WAIT_SEC = 20;
 /** 대기 뒤 경로에서 이만큼 벗어나 있으면 경로로 먼저 돌아간다 (m) */
 const REJOIN_M = 3;
 /** 양보 대기를 상대가 가까이 있다는 이유로 늘릴 수 있는 최대 시간 (s) */
@@ -882,7 +884,9 @@ export class LocalSimEngine implements SimEngine {
     const lastOut = m.progress.stage === 'OUTBOUND' && m.progress.legIndex === m.legs.out.length - 1;
     const pad = leg?.kind === 'DESCEND' && (!this.balconyTargets.has(m.stationId) || m.progress.stage !== 'OUTBOUND' || lastOut) ? leg.waypoints[leg.waypoints.length - 1] : null;
     if (pad) {
-      if (!this.tryLockPad(pad, d.id)) {
+      // 하강 시작 전(아직 패드를 잡지 않았을 때)에만: 패드 위 기둥에 더 낮은 드론이 있으면 그 위로 내려가지 않는다
+      const columnBlocked = this.config.traffic.padApproachGuard && this.windy() && this.padLock.get(this.padKey(pad)) !== d.id && this.descentColumnBusy(rt, pad);
+      if (columnBlocked || !this.tryLockPad(pad, d.id)) {
         if (!m.padWait) {
           m.padWait = this.padWaitSpot(rt, pad);
           m.padWaitKey = this.padKey(pad);
@@ -1406,8 +1410,36 @@ export class LocalSimEngine implements SimEngine {
         // 비상착륙 중이거나 배터리가 바닥이면 절대 멈추지 않는다: 상대가 양보한다 (둘 다면 둘 다 그대로)
         const urgent = (x: DroneRuntime) => !!x.mission?.emergencyPad || x.drone.battery < LOW_BATTERY_LAND;
         if (urgent(yielder)) {
-          if (urgent(otherOf(yielder)) || dwelling(otherOf(yielder))) continue;
-          yielder = otherOf(yielder);
+          const o = otherOf(yielder);
+          if (dwelling(o)) continue;
+          if (urgent(o)) {
+            // 둘 다 급하다: 예전에는 둘 다 그대로 날아 부딪힐 수 있었다. 보호를 켜면 배터리가 더 많은 쪽이 잠깐 멈춘다
+            if (!t.padApproachGuard) continue;
+            if (o.drone.battery > yielder.drone.battery) yielder = o;
+          } else yielder = o;
+        }
+        // 교착 풀기: 이번 비행에서 오래 기다린 드론(DEADLOCK_WAIT_SEC 이상)에게 길을 준다.
+        // 서로 길을 막은 채 멈춰 있으면(교차 경로) 누가 움직여도 다시 멈춰 배터리만 닳는다 — 상대가 경로 옆으로 비켜 선다
+        if (t.padApproachGuard) {
+          // 기다린 시간이 같으면(나란히 날며 함께 멈춤) 먼저 출발한 쪽이 길을 받는다
+          const rank = (x: DroneRuntime) => x.mission!.holdSteps * this.dt + (x === earlier ? 0.5 : 0);
+          const o = otherOf(yielder);
+          const waited = Math.max(yielder.mission!.holdSteps, o.mission!.holdSteps) * this.dt >= DEADLOCK_WAIT_SEC;
+          if (waited && rank(yielder) > rank(o) && !urgent(o) && !dwelling(o)) yielder = o;
+          const pri = otherOf(yielder);
+          if (waited && rank(pri) > rank(yielder) && !urgent(yielder) && !dwelling(yielder)) {
+            if (yielder.mission!.hold) {
+              const np = this.stepAsideFrom(yielder.drone, pri.drone, sepGoal + 2);
+              if (np && yielder.mission!.hold.reason === 'TRAFFIC') {
+                yielder.mission!.hold.point = np;
+                yielder.mission!.hold.untilStep = Math.max(yielder.mission!.hold.untilStep, this.stepCount + Math.round(t.tacticalHoldSec / this.dt));
+              }
+            } else this.startHold(yielder, this.stepAsideFrom(yielder.drone, pri.drone, sepGoal + 2) ?? clone(yielder.drone.position), t.tacticalHoldSec, 'TRAFFIC', 'RESUME');
+            // 길을 받은 쪽이 양보 대기 중이면 바로 출발시킨다
+            const ph = pri.mission!.hold;
+            if (ph && ph.reason === 'TRAFFIC') ph.untilStep = Math.min(ph.untilStep, this.stepCount);
+            continue;
+          }
         }
         // 고른 쪽이 이미 멈춰 있으면, 움직이는 상대가 멈춰야 한다
         const otherRt = yielder === later ? earlier : later;
@@ -1425,7 +1457,9 @@ export class LocalSimEngine implements SimEngine {
           const uy = (me.position.y - other.position.y) / (d || 1);
           const uz = (me.position.z - other.position.z) / (d || 1);
           const push = sepGoal + 2 - d;
-          const np = { x: me.position.x + ux * push, y: me.position.y + uy * push, z: Math.max(this.config.pathfinding.minAltitudeM, me.position.z + uz * push) };
+          // 최저 고도 아래(옥상 패드에서 막 뜬 드론)면 그 높이보다 위로 올리지 않는다 — 위에 있는 상대 쪽으로 치고 올라가지 않게
+          const floorZ = Math.min(this.config.pathfinding.minAltitudeM, me.position.z);
+          const np = { x: me.position.x + ux * push, y: me.position.y + uy * push, z: Math.max(floorZ, me.position.z + uz * push) };
           // 비켜 선 자리가 건물 안전 여유 안이면 비키지 않는다 (건물 쪽으로 밀어 넣지 않게)
           if (!this.clearOfBuildings(np)) continue;
           h.point = np;
@@ -2583,9 +2617,59 @@ export class LocalSimEngine implements SimEngine {
     return this.runtimes.some((o) => {
       if (o === rt || !o.mission || !this.flying(o)) return false;
       // 이 패드에 내리려고 옆에 비켜 기다리는 드론은 우리가 떠나기를 기다린다 (막으면 서로 기다린다)
-      if (o.mission.padWait && o.mission.padWaitKey === this.padKey(p)) return false;
       const q = o.drone.position;
-      return q.z > p.z - 5 && Math.hypot(q.x - p.x, q.y - p.y) < r;
+      const inColumn = q.z > p.z - 5 && Math.hypot(q.x - p.x, q.y - p.y) < r;
+      // 이 패드를 기다리는 드론은 대기 자리(기둥 밖)로 비키는 중이라 빼 준다. 단, 보호를 켜면 아직 기둥 안에 있는 동안은 기다린다
+      if (o.mission.padWait && o.mission.padWaitKey === this.padKey(p)) return this.config.traffic.padApproachGuard && inColumn;
+      return inColumn;
+    });
+  }
+
+  /**
+   * me 가 pri 의 진행 경로(다음 웨이포인트 방향 직선)에서 지금 있는 쪽으로 gap 만큼 떨어지는 지점. 건물 여유 안이면 null (제자리)
+   */
+  private stepAsideFrom(me: Drone, pri: Drone, gap: number): Vec3 | null {
+    const next = pri.path[Math.min(pri.pathIndex, pri.path.length - 1)];
+    let dx = next ? next.x - pri.position.x : 0;
+    let dy = next ? next.y - pri.position.y : 0;
+    let l = Math.hypot(dx, dy);
+    if (l < 1) {
+      dx = me.position.x - pri.position.x;
+      dy = me.position.y - pri.position.y;
+      l = Math.hypot(dx, dy) || 1;
+      // 진행 방향을 모르면 상대에게서 곧장 멀어진다
+      const np = { x: pri.position.x + (dx / l) * gap, y: pri.position.y + (dy / l) * gap, z: me.position.z };
+      return this.clearOfBuildings(np) ? np : null;
+    }
+    const ux = dx / l;
+    const uy = dy / l;
+    const rx = me.position.x - pri.position.x;
+    const ry = me.position.y - pri.position.y;
+    const along = rx * ux + ry * uy;
+    let lx = rx - along * ux;
+    let ly = ry - along * uy;
+    const lat = Math.hypot(lx, ly);
+    if (lat >= gap) return null;
+    if (lat < 0.5) {
+      lx = -uy;
+      ly = ux;
+    } else {
+      lx /= lat;
+      ly /= lat;
+    }
+    // 반대쪽으로는 가지 않는다: 길을 받은 드론의 경로를 가로질러 그 옆을 지나가게 된다
+    const sameSide = { x: me.position.x + lx * (gap - lat), y: me.position.y + ly * (gap - lat), z: me.position.z };
+    return this.clearOfBuildings(sameSide) ? sameSide : null;
+  }
+
+  /** 패드 위 하강 기둥(이격 반경 안, 패드 높이 ~ 내 고도 + 5m)에 다른 드론이 떠 있는지 */
+  private descentColumnBusy(rt: DroneRuntime, pad: Vec3): boolean {
+    const r = this.config.traffic.minSeparationM + this.config.traffic.tacticalExtraM;
+    const top = rt.drone.position.z + 5;
+    return this.runtimes.some((o) => {
+      if (o === rt || !o.mission || !this.flying(o)) return false;
+      const q = o.drone.position;
+      return q.z < top && q.z > pad.z - 1 && Math.hypot(q.x - pad.x, q.y - pad.y) < r;
     });
   }
 
